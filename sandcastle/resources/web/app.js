@@ -1,0 +1,412 @@
+/* SandCastle Console — vanilla JS, zero dependencies.
+   Talks to the console API with the per-launch session token. */
+"use strict";
+
+/* ---- session token ---------------------------------------------------- */
+const token = new URLSearchParams(location.search).get("token")
+  || sessionStorage.getItem("sc-token") || "";
+sessionStorage.setItem("sc-token", token);
+
+async function api(path, method, body) {
+  const opts = {
+    method: method || "GET",
+    headers: { "X-Sandcastle-Token": token },
+  };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (e) { /* non-JSON error page */ }
+  if (!res.ok && data === null) {
+    throw new Error("HTTP " + res.status);
+  }
+  return { status: res.status, data: data || {} };
+}
+
+/* ---- helpers ----------------------------------------------------------- */
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+/* minimal shlex: split a command line into argv (quotes honored) */
+function splitArgs(line) {
+  const out = [];
+  let cur = "", quote = null, has = false;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (quote) {
+      if (c === quote) quote = null;
+      else cur += c;
+    } else if (c === '"' || c === "'") {
+      quote = c; has = true;
+    } else if (/\s/.test(c)) {
+      if (cur || has) { out.push(cur); cur = ""; has = false; }
+    } else cur += c;
+  }
+  if (cur || has) out.push(cur);
+  return out;
+}
+
+function flash(el, cls, html) {
+  el.className = "panel-" + cls;
+  el.innerHTML = html;
+}
+
+/* ---- view switching ------------------------------------------------------ */
+const views = {};
+document.querySelectorAll("#nav button").forEach((btn) => {
+  views[btn.dataset.view] = document.getElementById(btn.dataset.view);
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#nav button").forEach((b) => b.classList.remove("active"));
+    btn.classList.add("active");
+    Object.values(views).forEach((v) => v.classList.add("hidden"));
+    views[btn.dataset.view].classList.remove("hidden");
+    const loaders = {
+      overview: loadOverview, spec: loadSpec,
+      reports: loadReports, run: null, fetch: null,
+    };
+    if (loaders[btn.dataset.view]) loaders[btn.dataset.view]();
+  });
+});
+
+/* ---- overview ------------------------------------------------------------ */
+async function loadOverview() {
+  const view = views.overview;
+  view.innerHTML = '<p class="hint">Loading host status…</p>';
+  let r;
+  try { r = await api("/api/overview"); }
+  catch (e) { view.innerHTML = '<p class="panel-error">Console unreachable: ' + esc(e.message) + "</p>"; return; }
+  const d = r.data;
+  const doctor = d.doctor || { status: "running", probes: [] };
+  const passes = (doctor.probes || []).filter((p) => p.status === "PASS").length;
+  const degraded = (doctor.probes || []).filter((p) => p.status === "DEGRADED").length;
+  const strict = d.network && d.network.strict;
+
+  let doctorRows = "";
+  if (doctor.status === "running") {
+    doctorRows = '<p class="small">Probing host capabilities…</p>';
+  } else {
+    doctorRows = '<table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
+      (doctor.probes || []).map((p) =>
+        "<tr><td><div class='mono'>" + esc(p.name) + "</div>" +
+        "<div class='small'>" + esc(p.detail) + "</div></td>" +
+        "<td><span class='badge " + (p.status === "PASS" ? "pass" : "degraded") +
+        "'>" + esc(p.status) + "</span></td></tr>").join("") +
+      "</tbody></table>";
+  }
+
+  const runs = d.runs || [];
+  view.innerHTML =
+    "<h1>Host status</h1>" +
+    '<p class="hint">Live lockdown health, probe results and what the sandboxes have been stopping.</p>' +
+    '<div class="cards">' +
+      '<div class="card"><h2>Lockdown</h2><div class="big emerald">Active</div>' +
+        '<div class="note">network: ' + esc(d.network ? d.network.mode : "off") +
+        (strict ? " · strict (exit 78 on any attempt)" : " · strict off") + "</div></div>" +
+      '<div class="card"><h2>Doctor probes</h2><div class="big">' +
+        (doctor.status === "running" ? "…" : passes + "/" + (doctor.probes || []).length + " pass") +
+        '</div><div class="note">' + (degraded ? degraded + " degraded-OK" : "all green") + "</div></div>" +
+      '<div class="card"><h2>Session runs</h2><div class="big">' + runs.length + "</div>" +
+        '<div class="note">this console session</div></div>' +
+    "</div>" +
+    '<div class="grid2" style="margin-top:12px">' +
+      '<div class="card"><h2>Doctor — ' + ((doctor.probes || []).length) + " probes</h2>" + doctorRows + "</div>" +
+      '<div><div class="card"><h2>Quick actions</h2>' +
+        '<button class="action" data-goto="run">Run something in a sandbox <span>&rarr;</span></button>' +
+        '<button class="action" data-goto="fetch">Fetch a dependency through the gate <span>&rarr;</span></button>' +
+        '<button class="action" data-goto="spec">Edit the sandbox spec <span>&rarr;</span></button>' +
+        '<button class="action" id="redoctor">Re-run doctor probes <span>&#8635;</span></button>' +
+      "</div>" +
+      '<div class="card" style="margin-top:12px"><h2>Recent runs</h2>' +
+        (runs.length
+          ? '<ul class="oklist">' + runs.map((run) =>
+              "<li><span class='mono'>" + esc(run.cmd.join(" ")) + "</span>" +
+              "<span class='mono'>" + (run.status === "running" ? "running…" :
+                "<span class='" + (run.returncode === 0 ? "emerald" : "amber") + "'>exit " +
+                run.returncode + "</span>") + "</span></li>").join("") + "</ul>"
+          : '<p class="small">No runs yet this session.</p>') +
+      "</div></div>" +
+    "</div>";
+
+  view.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click",
+    () => document.querySelector('#nav button[data-view="' + b.dataset.goto + '"]').click()));
+  const redoctor = view.querySelector("#redoctor");
+  if (redoctor) redoctor.addEventListener("click", async () => {
+    await api("/api/doctor", "POST", {});
+    setTimeout(loadOverview, 400);
+  });
+}
+
+/* ---- spec ------------------------------------------------------------------ */
+async function loadSpec() {
+  const view = views.spec;
+  view.innerHTML = '<p class="hint">Loading spec…</p>';
+  const r = await api("/api/spec");
+  const spec = r.data.spec || {};
+  const net = spec.network || {};
+  const limits = spec.limits || {};
+  const mounts = ((spec.filesystem || {}).mounts || [])
+    .map((m) => m.host + " -> " + m.to + (m.mode === "rw" ? " rw" : "")).join("\n");
+
+  view.innerHTML =
+    "<h1>Sandbox spec</h1>" +
+    '<p class="hint">The sandcastle.json contract, as a form. Save validates before writing; bad specs are rejected.</p>' +
+    '<div class="grid2">' +
+      '<div class="card">' +
+        '<div class="field"><label for="f-workdir">Workdir (mounted rw at /work)</label>' +
+        '<input id="f-workdir" class="mono" value="' + esc(spec.workdir || ".") + '"></div>' +
+        '<div class="field"><label for="f-mode">Network mode</label><select id="f-mode">' +
+          '<option value="off"' + (net.mode !== "loopback" ? " selected" : "") + '>off — fully air-gapped (default)</option>' +
+          '<option value="loopback"' + (net.mode === "loopback" ? " selected" : "") + '>loopback — 127.x only</option>' +
+        '</select><div class="small" id="mode-note"></div></div>' +
+        '<div class="field"><label><input type="checkbox" id="f-strict" style="width:auto;margin-right:6px"' +
+        (net.strict ? " checked" : "") + '>Strict mode — any blocked attempt fails the run (exit 78)</label></div>' +
+        '<div class="field"><label>Limits</label><div class="row">' +
+          [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
+           ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>
+            '<span style="flex:1;min-width:90px"><label class="small" for="lim-' + k + '">' + label + "</label>" +
+            '<input id="lim-' + k + '" type="number" value="' + esc(limits[k] !== undefined ? limits[k] : "") + '"></span>').join("") +
+        "</div></div>" +
+        '<div class="field"><label for="f-mounts">Extra mounts (host -&gt; target, one per line; rw for writable)</label>' +
+        '<textarea id="f-mounts" rows="3" placeholder="./data -> /data">' + esc(mounts) + "</textarea>" +
+        '<div class="small">Validated: ".." traversal and reserved targets (/old, /proc, /dev, /tmp, /work, …) are rejected.</div></div>' +
+        '<div class="row"><button class="primary" id="save-spec">Save spec</button><span id="spec-status" class="small"></span></div>' +
+        '<div id="spec-result"></div>' +
+      "</div>" +
+      '<div class="card"><h2>sandcastle.json (live preview)</h2><pre class="json" id="spec-preview"></pre></div>' +
+    "</div>";
+
+  const fields = {
+    workdir: view.querySelector("#f-workdir"), mode: view.querySelector("#f-mode"),
+    strict: view.querySelector("#f-strict"), mounts: view.querySelector("#f-mounts"),
+    limits: {}, result: view.querySelector("#spec-result"),
+    preview: view.querySelector("#spec-preview"), note: view.querySelector("#mode-note"),
+  };
+  ["processes", "open_files", "file_size_mb", "cpu_seconds", "core_mb"].forEach((k) => {
+    fields.limits[k] = view.querySelector("#lim-" + k);
+  });
+
+  function buildSpec() {
+    const lim = {};
+    Object.keys(fields.limits).forEach((k) => {
+      const v = parseInt(fields.limits[k].value, 10);
+      if (!Number.isNaN(v)) lim[k] = v;
+    });
+    const mounts = fields.mounts.value.split("\n").map((l) => l.trim())
+      .filter(Boolean).map((l) => {
+        const m = l.match(/^(.*?)\s*->\s*(\S+)(\s+rw)?$/);
+        if (!m) return null;
+        return { host: m[1], to: m[2], mode: m[3] ? "rw" : "ro" };
+      }).filter(Boolean);
+    return {
+      version: 1, workdir: fields.workdir.value || ".",
+      network: { mode: fields.mode.value, strict: fields.strict.checked },
+      filesystem: { mounts: mounts }, limits: lim,
+      env: (spec.env || { pass: [], set: {} }), offline: (spec.offline || { pip: true, npm: false }),
+    };
+  }
+
+  function refresh() {
+    fields.preview.textContent = JSON.stringify(buildSpec(), null, 2);
+    fields.note.textContent = fields.mode.value === "off"
+      ? "No AF_INET sockets can be created at all; seccomp enforces it at the kernel."
+      : "AF_INET allowed inside the namespace, but only 127.x / ::1 / localhost; anything else is blocked and reported.";
+  }
+  Object.values(fields).concat(Object.values(fields.limits)).forEach((f) => {
+    if (f && f.addEventListener) f.addEventListener("input", refresh);
+    if (f && f.addEventListener) f.addEventListener("change", refresh);
+  });
+  refresh();
+
+  view.querySelector("#save-spec").addEventListener("click", async () => {
+    fields.result.textContent = "";
+    const r = await api("/api/spec", "POST", { spec: buildSpec() });
+    if (r.data.ok) {
+      flash(fields.result, "ok", "Saved and validated.");
+    } else {
+      flash(fields.result, "error", "<strong>Rejected:</strong> " + esc(r.data.error || "invalid spec"));
+    }
+  });
+}
+
+/* ---- run --------------------------------------------------------------------- */
+const PRESETS = [
+  ["echo hello world", "clean run — the sandbox stays air-gapped"],
+  ["python3 --version", "quick environment check"],
+  ["python3 -c \"import socket; socket.create_connection(('93.184.216.34', 80), timeout=2)\"",
+   "a script that tries to reach the internet"],
+  ["pip install requests", "third-party code reaching for PyPI — caught and attributed"],
+];
+
+let pollTimer = null;
+
+function initRun() {
+  const view = views.run;
+  view.innerHTML =
+    "<h1>Run console</h1>" +
+    '<p class="hint">Launch a command inside the locked-down sandbox; the same CLI path as <code>sandcastle run</code>.</p>' +
+    '<div class="card">' +
+      '<div class="row"><input id="run-cmd" class="mono" style="flex:1;min-width:220px" ' +
+      'placeholder="your command" value="echo hello world" aria-label="Command to run">' +
+      '<button class="primary" id="run-start">Run in sandbox</button></div>' +
+      '<div class="chips" id="run-presets">' +
+      PRESETS.map(([label], i) =>
+        '<button class="chip' + (i === 0 ? " active" : "") + '" data-cmd="' + esc(label) + '">' + esc(label) + "</button>").join("") +
+      "</div></div>" +
+    '<div class="card" style="margin-top:12px"><h2>Sandbox output</h2>' +
+      '<pre class="console" id="run-out">Sandbox idle. Pick a preset and press Run.</pre>' +
+      '<div class="row" id="run-result" style="margin-top:10px"></div></div>';
+
+  const cmdEl = view.querySelector("#run-cmd");
+  const out = view.querySelector("#run-out");
+  const result = view.querySelector("#run-result");
+
+  view.querySelectorAll(".chip").forEach((chip) => chip.addEventListener("click", () => {
+    view.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
+    chip.classList.add("active");
+    cmdEl.value = chip.dataset.cmd;
+  }));
+  cmdEl.addEventListener("input", () =>
+    view.querySelectorAll(".chip").forEach((c) => c.classList.remove("active")));
+
+  view.querySelector("#run-start").addEventListener("click", async () => {
+    const cmd = splitArgs(cmdEl.value);
+    if (!cmd.length) { out.textContent = "Empty command."; return; }
+    clearInterval(pollTimer);
+    out.textContent = "mounting locked-down sandbox…\n";
+    result.innerHTML = "";
+    const start = await api("/api/run", "POST", { cmd: cmd });
+    if (!start.data.ok) {
+      out.textContent = "";
+      flash(result, "error", "<strong>Rejected:</strong> " + esc(start.data.error || "could not start run"));
+      return;
+    }
+    const id = start.data.run_id;
+    pollTimer = setInterval(async () => {
+      const r = await api("/api/runs/" + id);
+      out.innerHTML = esc(r.data.output || "");
+      if (r.data.status === "done") {
+        clearInterval(pollTimer);
+        const code = r.data.returncode;
+        result.innerHTML = "Run finished with " +
+          '<span class="exit' + (code === 0 ? "" : " warn") + '">exit ' + code + "</span>" +
+          (code === 78 ? '<span class="small amber">strict mode: the network attempt failed the run</span>' : "");
+      }
+    }, 700);
+  });
+}
+
+/* ---- reports -------------------------------------------------------------------- */
+async function loadReports() {
+  const view = views.reports;
+  view.innerHTML = '<p class="hint">Loading report…</p>';
+  const r = await api("/api/report");
+  const s = r.data.summary || { count: 0, by_kind: {}, by_origin: {}, targets: [] };
+  const advice = r.data.advice || [];
+
+  if (!s.count) {
+    view.innerHTML = "<h1>Network attempt report</h1>" +
+      '<p class="hint">Every blocked attempt, where it came from, and what to do about it.</p>' +
+      '<div class="card" style="text-align:center;padding:40px">' +
+      '<div class="big emerald">&#10003;</div>' +
+      "<p>SandCastle report: no network attempts. The sandbox stayed air-gapped.</p>" +
+      '<button class="ghost" id="go-run" style="margin-top:6px">Run a demo command to see reports</button></div>';
+    view.querySelector("#go-run").addEventListener("click",
+      () => document.querySelector('#nav button[data-view="run"]').click());
+    return;
+  }
+
+  const kinds = Object.entries(s.by_kind).map(([k, n]) =>
+    '<span class="badge blocked">' + esc(k) + ": " + n + "</span>").join(" ");
+  const origins = Object.entries(s.by_origin).map(([o, n]) =>
+    "<tr><td class='mono'>" + esc(o) + "</td><td>" + n + "</td></tr>").join("");
+
+  view.innerHTML = "<h1>Network attempt report</h1>" +
+    '<p class="hint">Every blocked attempt, where it came from, and what to do about it.</p>' +
+    '<div class="grid2">' +
+      '<div class="card"><h2>' + s.count + " attempt" + (s.count === 1 ? "" : "s") + " blocked and reported</h2>" +
+      '<div class="row">' + kinds + "</div>" +
+      '<div class="small" style="margin-top:8px">targets: ' +
+      esc((s.targets || []).slice(0, 10).join(", ") || "—") + "</div>" +
+      '<table style="margin-top:12px"><thead><tr><th>Origin</th><th>Attempts</th></tr></thead><tbody>' +
+      origins + "</tbody></table></div>" +
+      '<div class="card"><h2>Scrutiny alternatives to evaluate</h2><div class="scratch"><ol>' +
+      advice.map((a) => "<li>" + esc(a) + "</li>").join("") +
+      "</ol></div><p class='small'>The full record lives in the workdir as network-attempts.jsonl — machine-readable for the League.</p></div>" +
+    "</div>";
+}
+
+/* ---- fetch gate --------------------------------------------------------------------- */
+function initFetch() {
+  const view = views.fetch;
+  view.innerHTML =
+    "<h1>Pre-Build Dependency Gate</h1>" +
+    '<p class="hint">Third-party downloads happen host-side, before the build, with your approval recorded — never from inside a sandbox.</p>' +
+    '<div class="grid2">' +
+      '<div class="card">' +
+        '<div class="field"><label for="fx-tool">Tool</label><select id="fx-tool">' +
+          '<option value="pip">pip</option><option value="npm">npm</option></select></div>' +
+        '<div class="field"><label for="fx-pkgs">Packages</label>' +
+        '<input id="fx-pkgs" class="mono" value="requests" placeholder="requests numpy"></div>' +
+        '<div class="field"><label for="fx-approver">Owner approval (required)</label>' +
+        '<input id="fx-approver" placeholder="--approved-by \u0027<your name>\u0027">' +
+        '<div class="small">Recorded in the scrutiny manifest; URL (security auditor) reviews it before build use.</div></div>' +
+        '<button class="primary" id="fx-go" style="width:100%">Fetch into offline cache</button>' +
+        '<div id="fx-result"></div>' +
+      "</div>" +
+      '<div class="card"><h2>Cache status</h2><div id="fx-cache"><p class="small">Nothing fetched this session yet.</p></div>' +
+      '<button class="ghost" id="fx-verify" style="margin-top:10px">Verify cache (hash check)</button>' +
+      '<div id="fx-verify-result"></div></div>' +
+    "</div>";
+
+  const result = view.querySelector("#fx-result");
+  const cacheEl = view.querySelector("#fx-cache");
+  const verifyResult = view.querySelector("#fx-verify-result");
+
+  view.querySelector("#fx-go").addEventListener("click", async () => {
+    const pkgs = view.querySelector("#fx-pkgs").value.split(/\s+/).filter(Boolean);
+    const r = await api("/api/fetch", "POST", {
+      tool: view.querySelector("#fx-tool").value,
+      packages: pkgs,
+      approved_by: view.querySelector("#fx-approver").value,
+    });
+    if (r.data.ok) {
+      const m = r.data.manifest || { entries: [] };
+      flash(result, "ok", "Fetched " + (m.entries || []).length +
+        " artifact(s) into the offline cache. URL review: pending.");
+      cacheEl.innerHTML = "<ul class='oklist'>" + (m.entries || []).map((e) =>
+        "<li><span class='mono'>" + esc(e.file) + "</span>" +
+        "<span class='mono'>sha256:" + esc((e.sha256 || "").slice(0, 12)) + "…</span></li>").join("") + "</ul>";
+    } else if (r.data.gate) {
+      flash(result, "error", "<span class='mono'>exit 77</span> — <strong>gate not satisfied.</strong><br>" +
+        esc(r.data.error || ""));
+    } else {
+      flash(result, "error", esc(r.data.error || "fetch failed"));
+    }
+  });
+
+  view.querySelector("#fx-verify").addEventListener("click", async () => {
+    const r = await api("/api/verify-cache", "POST", {});
+    if (r.data.ok) {
+      flash(verifyResult, "ok", "Cache intact: hashes match the fetch manifest.");
+    } else {
+      flash(verifyResult, "error", "<strong>Problems:</strong><br>" +
+        (r.data.problems || []).map((p) => esc(p)).join("<br>"));
+    }
+  });
+}
+
+/* ---- boot -------------------------------------------------------------------------- */
+document.getElementById("version-badge").textContent = "v" + (token ? "" : "");
+loadOverview().then(() => {
+  fetch("/api/overview").then((r) => r.json()).then((d) => {
+    document.getElementById("version-badge").textContent = "v" + (d.version || "0.1.0");
+    document.getElementById("foot-version").textContent = "v" + (d.version || "0.1.0");
+  }).catch(() => {});
+});
+initRun();
+initFetch();

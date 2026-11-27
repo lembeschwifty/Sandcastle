@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>SandCastle Console</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">&#9879;</div>
+      <div>
+        <div class="name">SandCastle Console</div>
+        <div class="sub">locked-down sandboxes for AI dev &amp; testing</div>
+      </div>
+    </div>
+    <div class="badges">
+      <span class="badge" id="version-badge">v0.1.0</span>
+      <span class="badge amber">loopback only</span>
+    </div>
+  </header>
+
+  <nav id="nav" aria-label="Sections">
+    <button data-view="overview" class="active">Overview</button>
+    <button data-view="spec">Sandbox spec</button>
+    <button data-view="run">Run</button>
+    <button data-view="reports">Reports</button>
+    <button data-view="fetch">Fetch gate</button>
+  </nav>
+
+  <main>
+    <section id="overview" class="view"></section>
+    <section id="spec" class="view hidden"></section>
+    <section id="run" class="view hidden"></section>
+    <section id="reports" class="view hidden"></section>
+    <section id="fetch" class="view hidden"></section>
+  </main>
+
+  <footer>
+    SandCastle <span id="foot-version">v0.1.0</span> &middot; the zero-dependency
+    console drives the same CLI you would type &middot; built by the League of Robots
+  </footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>
