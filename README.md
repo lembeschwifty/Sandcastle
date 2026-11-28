@@ -1,132 +1,156 @@
 # SandCastle
 
-Locked-down sandboxes for AI development and testing. Zero dependencies:
-Python 3 stdlib plus Linux kernel primitives only — no root, no setuid, no
-daemon.
+SandCastle runs code you don't fully trust inside a locked-down Linux
+sandbox. It is built for one job: **nothing inside the sandbox can reach
+the network** — not your code, and not the third-party libraries it
+pulls in. Every attempt to get out is blocked and written to a report,
+including the file that made the attempt.
 
-Every network attempt from inside a sandbox — including attempts made by
-third-party dependencies — is **blocked** and **reported** for owner
-scrutiny, with the origin file that made the attempt.
+It has zero dependencies: just Python 3 and the Linux kernel. No root,
+no setuid helpers, nothing running in the background.
 
-    python3 -m sandcastle.cli probes
-    python3 -m sandcastle.cli init
-    python3 -m sandcastle.cli run -- python3 build_script.py
-    python3 -m sandcastle.cli report
+## Try it in four commands
 
-## What it does
+```bash
+python3 -m sandcastle.cli probes      # check your host can run sandboxes
+python3 -m sandcastle.cli init        # create a starter sandcastle.json
+python3 -m sandcastle.cli run -- python3 build_script.py
+python3 -m sandcastle.cli report      # see what tried to reach the network
+```
 
-SandCastle runs an untrusted command inside three independent lockdown
-layers:
+## How the lockdown works
 
-1. **Network namespace** with only loopback — no route out exists.
-2. **seccomp-BPF filter** (hand-assembled, stdlib ctypes): `socket()` calls
-   for AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK return EPERM at the
-   kernel level, plus namespace, mount, and privilege syscalls are denied
-   outright.
-3. **Python tripwire shim** inside the sandbox: catches and records what
-   made the attempt (origin file, target, kind) into
-   `network-attempts.jsonl` for the `report` command.
+Three independent layers, so a bug in one is not an escape:
 
-Filesystem isolation: a fresh tmpfs root, recursive read-only binds of
-/usr /bin /sbin /lib /lib64 /etc, fresh /proc and /dev, ephemeral /tmp,
-the spec's workdir writable at /work, the offline dependency cache
-read-only at /var/cache/sandcastle. Mounts are made read-only with
-`mount_setattr(AT_RECURSIVE)` so submounts cannot stay writable. Resource
-limits are applied via rlimits.
+1. **No route out.** Each sandbox gets its own network namespace with
+   only loopback inside. There is no path to the internet to find.
+2. **The kernel says no.** A hand-built seccomp filter makes `socket()`
+   calls for internet, packet, and netlink families fail at the kernel
+   level, and blocks the syscalls that could dismantle the sandbox
+   itself (namespaces, mounts, privileges).
+3. **A tripwire records who tried.** A small shim inside the sandbox
+   catches the attempt in Python and logs the origin file, the target,
+   and the kind of attempt to `network-attempts.jsonl`, which the
+   `report` command turns into a readable summary.
 
-## The Pre-Build Dependency Gate
+The filesystem is isolated too: the sandbox gets a fresh temporary
+root, system directories are bound in read-only (recursively, so
+submounts can't sneak around it), `/proc`, `/dev`, and `/tmp` are fresh,
+your spec's workdir is the one writable place (mounted at `/work`), and
+resource limits are applied with rlimits.
 
-Third-party dependencies are downloaded **only** before a sandboxed build,
-only on the host side, and only with the owner's recorded approval:
+## Installing third-party dependencies safely
 
-    python3 -m sandcastle.cli fetch pip <pkg> --approved-by "<owner name>"
+Dependencies are the classic escape hatch, so SandCastle flips the
+order of operations: packages are downloaded **before** the sandbox run,
+on the host, and only with your recorded approval:
 
-Each fetch writes a sha256 manifest plus a scrutiny record the security
-auditor reviews before the artifacts are used. Inside the sandbox, pip and
-npm run offline (`--no-index` against the cache) and fail fast on anything
-not pre-fetched. `verify-cache` re-hashes the cache to detect tampering.
+```bash
+python3 -m sandcastle.cli fetch pip <package> --approved-by "<your name>"
+```
+
+Each download is hashed into a manifest and logged for review. Inside
+the sandbox, pip and npm run offline against that cache and fail fast
+on anything you didn't pre-approve. `verify-cache` re-hashes the cache
+so tampering is detectable.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
-| `probes` | probe host sandbox capabilities (12 checks) |
-| `init` | write a starter `sandcastle.json` spec |
+| `probes` | check the host can run sandboxes (12 checks) |
+| `init` | write a starter `sandcastle.json` |
 | `run -- <cmd>` | run a command inside the sandbox |
-| `shell` | interactive shell inside the sandbox |
+| `shell` | open an interactive shell inside the sandbox |
 | `ui` | launch the local web dashboard (loopback only) |
-| `fetch` | gated, host-side dependency download |
-| `verify-cache` | re-hash the offline cache against the manifest |
-| `report` | show blocked network attempts + scrutiny advice |
+| `fetch` | download a dependency, with your approval recorded |
+| `verify-cache` | re-check the dependency cache against its manifest |
+| `report` | show blocked network attempts and what to do about them |
 
-Exit codes: `0` clean · `77` dependency gate not satisfied · `78` strict
-mode saw a network attempt.
+Exit codes worth knowing: `0` clean run · `77` a dependency was not
+pre-approved · `78` strict mode saw a network attempt.
 
-## The SandCastle Console (`sandcastle ui`)
+## The web dashboard (`sandcastle ui`)
 
-A zero-dependency local web dashboard for the same five jobs the CLI
-does: probe status, spec editing (validated before saving), sandbox
-runs through the exact CLI code path, the network-attempt report, and
-the Pre-Build Dependency Gate. It binds to 127.0.0.1 only; a per-launch
-session token (printed on startup) authorizes every request, and the
-Host header is validated against DNS-rebinding. No framework, no npm
-packages: Python stdlib `http.server` plus hand-written HTML/CSS/JS.
+The same five jobs as the CLI, in your browser: probe status, editing
+the spec (validated before saving), running commands through the exact
+CLI code path, reading the report, and managing the dependency gate.
+It is built with the same zero-dependency rule: Python's built-in HTTP
+server plus hand-written HTML, CSS, and JavaScript. It only accepts
+connections from your own machine (loopback), requires a session token
+printed at startup, and validates the Host header to block DNS-rebinding
+tricks. It is a tool for your own machine, not a service to expose to
+others.
 
-## Specs
+## Writing a spec
 
-A spec is a `sandcastle.json` file: `workdir`, `network.mode`
-(`off` default, or `loopback` for 127.x-only), `network.strict`,
-`filesystem.mounts` (host → target, `ro`/`rw`; `..` traversal and reserved
-targets are rejected), `limits`, `env` allow/set, `offline` pip/npm
-flags, and an opt-in `gpu` key. Unknown keys are rejected so mistakes
-fail fast.
+Runs are configured by a `sandcastle.json` file. The keys you'll use:
 
-## AMD GPU support (opt-in)
+- `workdir` — the directory the sandbox runs in (writable at `/work`)
+- `network.mode` — `off` (the default) or `loopback` (127.x only)
+- `network.strict` — fail the run on any network attempt
+- `filesystem.mounts` — extra host paths to bind in, each read-only or
+  read-write; `..` escapes and reserved targets are rejected
+- `limits`, `env` — resource limits and environment variables
+- `offline` — offline pip/npm flags
+- `gpu` — opt-in AMD GPU access (see below)
 
-Add `"gpu": {"amd": {"profile": "compute"}}` to a spec (or
-`"gpu": {"amd": true}`; omit the key entirely for the default: off).
+Unknown keys are rejected on purpose, so typos fail loudly instead of
+being silently ignored.
 
-- `compute`: `/dev/kfd` + render nodes — ROCm/HIP/OpenCL workloads
-- `full`: additionally `/dev/dri/card*` — Vulkan/GL graphics
+## Using an AMD GPU (opt-in, off by default)
 
-GPU-enabled runs keep the network lockdown (zero egress, seccomp
-unchanged) and the filesystem isolation; the **memory** boundary is
-deliberately relaxed: GPU DMA can reach host RAM through the kernel
-driver. GPU on = trusted code only; hostile or unaudited samples must
-run with the key omitted. See ADR-010 in `docs/architecture.md` for the
-full analysis. `sandcastle probes` reports GPU presence (a WARN never
-fails the run); a GPU spec on a host without an AMD GPU fails fast with
-an actionable error (exit 2). No `/sys` bind ships in v0.2.
+GPU workloads like ROCm or Vulkan need device access, which SandCastle
+grants only when you ask for it:
 
-## Security notes and honest limitations
+```json
+"gpu": { "amd": { "profile": "compute" } }
+```
 
-- **Shared kernel**: SandCastle contains workloads against accidental and
-  opportunistic network access, not against kernel 0-days. A VM boundary
-  (Firecracker, gVisor) is the next step for hostile code at scale.
-- **Non-Python attribution**: native code calling `socket()` directly is
-  blocked by seccomp but not attributed in the report; v2 plans seccomp
-  `USER_NOTIF` for that.
-- **/dev fallback (LOW exposure)**: on hosts where unprivileged `mknod` is
-  blocked, /dev falls back to a read-only bind of the host's /dev; host
-  sockets reachable through it (e.g. /dev/log) remain reachable as a
-  data-only channel. `probes` reports this as `degraded OK`.
-- **Spec mounts are owner trust decisions**: a spec may bind any host path
-  read-write into the sandbox; validation rejects `..` traversal and
-  reserved targets, but what you choose to mount is on you.
-- **Loopback mode** allows AF_INET sockets inside the namespace
-  (127.x only): local sandbox services become reachable from the workload.
-- **The console is local-surface, not hardened for exposure**: `sandcastle ui` is for the owner's own machine, bound to loopback with a session token; it is not designed to be exposed to other users or networks.
-- v0.1 is **Linux-only**. macOS (Seatbelt) and Windows (AppContainer)
-  drivers are planned for v2 with hardware testing, deliberately not
-  shipped unverified.
+- `compute` — `/dev/kfd` plus render nodes, for ROCm/HIP/OpenCL
+- `full` — additionally `/dev/dri/card*`, for Vulkan/OpenGL graphics
+- Omit the key entirely to keep the default: off.
+
+One honest tradeoff: the kernel's GPU driver can DMA into host memory,
+so the memory boundary is relaxed on GPU runs. The network and
+filesystem boundaries are not. **GPU on means trusted code only** — run
+unknown samples with the key omitted. `probes` warns if no AMD GPU is
+present, and a GPU spec on a host without one fails fast with a clear
+message (exit 2). There is no `/sys` bind in v0.2; if real hardware
+shows it's needed, it will be added deliberately.
+
+## What SandCastle does not protect against
+
+Being honest about limits is part of the design:
+
+- **It shares the host kernel.** Containment is against accidental and
+  opportunistic access, not kernel 0-days. For hostile code at scale,
+  the planned next step is a VM boundary (Firecracker or gVisor).
+- **Native code isn't attributed (yet).** A compiled binary calling
+  `socket()` directly is still blocked by seccomp, but the report can't
+  name the file yet; seccomp `USER_NOTIF` attribution is on the roadmap.
+- **The /dev fallback.** On hosts where unprivileged `mknod` is
+  blocked, `/dev` falls back to a read-only bind of the host's `/dev`,
+  which leaves data-only channels like `/dev/log` reachable. `probes`
+  reports this as `degraded OK`.
+- **Mounts are your call.** A spec can bind any host path into the
+  sandbox. Validation rejects `..` escapes and reserved targets, but
+  what you choose to expose is your decision.
+- **Loopback mode loosens one thing.** In `loopback` mode the workload
+  can open AF_INET sockets, but only to 127.x, so local services become
+  reachable from inside.
+- **Linux only.** macOS and Windows drivers are planned for v2, with
+  real hardware testing, and deliberately not shipped unverified.
 
 ## Development
 
-    python3 -m unittest discover -s tests
-    python3 -m sandcastle.probes
+```bash
+python3 -m unittest discover -s tests
+python3 -m sandcastle.probes
+```
 
-See `docs/architecture.md` for the ADRs and
-`docs/scrutiny-protocol.md` for the dependency-gate protocol.
+See `docs/architecture.md` for the decision record behind the design
+and `docs/scrutiny-protocol.md` for the dependency-gate protocol.
 
 ---
 
