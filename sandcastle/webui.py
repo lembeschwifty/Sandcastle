@@ -327,8 +327,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
 
         if route == "/api/spec":
+            spec_data = data.get("spec")
+            if not isinstance(spec_data, dict):
+                # missing or non-object "spec" key: a clean 400, never a
+                # crashed request thread (None used to reach Spec.__init__
+                # and raise an unhandled TypeError)
+                self._send_json({"ok": False,
+                                 "error": "spec must be a JSON object"}, 400)
+                return
             try:
-                con.save_spec(data.get("spec"))
+                con.save_spec(spec_data)
                 self._send_json({"ok": True})
             except SpecError as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 400)

@@ -4,6 +4,23 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [Unreleased]
+
+### Fixed
+- Console API: `POST /api/spec` with a missing or non-object `spec` key
+  now returns a clean JSON 400 instead of crashing the request thread
+  (unhandled `TypeError` reached `Spec.__init__`; connection reset was
+  observed before the fix). `Spec._validate` now also rejects non-object
+  specs with `SpecError` (defense in depth), and regression tests cover
+  missing keys on all POST endpoints.
+- Console: bodyless POSTs to `POST /api/spec` return the same clean 400
+  (previously a crash path of the same bug).
+
+### Changed
+- Console nav: the first view is now labeled "Dashboard" (was
+  "Overview"); the internal view id, JS keys, and `/api/overview`
+  endpoint are unchanged for API stability.
+
 ## [0.1.0] - 2026-11-27
 
 Initial release.

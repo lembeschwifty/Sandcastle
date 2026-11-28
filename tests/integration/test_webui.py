@@ -216,5 +216,64 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertTrue(any("no manifest" in p for p in payload["problems"]))
 
 
+class ConsoleMissingKeyTests(unittest.TestCase):
+    """Malformed POSTs (missing keys) must get clean 400 JSON, never a
+    crashed request thread / connection reset (v0.1.1 regression tests).
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workdir = make_workdir()
+        cls.server, cls.port, cls.token = make_server(
+            os.path.join(cls.workdir, "sandcastle.json"))
+
+    def test_spec_post_without_key(self):
+        status, payload = request(self.port, "/api/spec", token=self.token,
+                                  method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+        self.assertIn("spec must be a JSON object", payload["error"])
+
+    def test_spec_post_with_non_object_spec(self):
+        for bad in (None, [], "version 1", 1):
+            status, payload = request(self.port, "/api/spec",
+                                      token=self.token, method="POST",
+                                      body={"spec": bad})
+            self.assertEqual(status, 400, bad)
+            self.assertFalse(payload["ok"], bad)
+
+    def test_spec_post_with_empty_body(self):
+        status, payload = request(self.port, "/api/spec", token=self.token,
+                                  method="POST")
+        # bodyless POST parses to {}: same clean 400, not a crash
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+    def test_run_post_without_key(self):
+        status, payload = request(self.port, "/api/run", token=self.token,
+                                  method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+    def test_fetch_post_without_keys(self):
+        status, payload = request(self.port, "/api/fetch", token=self.token,
+                                  method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+    def test_fetch_post_with_none_tool(self):
+        status, payload = request(self.port, "/api/fetch", token=self.token,
+                                  method="POST", body={"tool": None})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+
+    def test_server_still_alive_after_malformed_posts(self):
+        # the real regression check: none of the above may kill the
+        # request thread; the server must keep serving normally
+        status, payload = request(self.port, "/api/spec", token=self.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["spec"]["version"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

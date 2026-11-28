@@ -110,6 +110,8 @@ class Spec:
     # -- validation ---------------------------------------------------------
 
     def _validate(self) -> None:
+        if not isinstance(self.raw, dict):
+            raise SpecError("spec must be a JSON object")
         allowed = {
             "version", "workdir", "network", "filesystem", "limits",
             "env", "offline",
