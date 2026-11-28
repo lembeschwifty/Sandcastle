@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 500" width="760" height="500" role="img" aria-labelledby="title">
+  <title id="title">How SandCastle blocks a network attempt: three layers stop it and record it</title>
+  <rect width="760" height="500" fill="#ffffff"/>
+  <text x="380" y="28" text-anchor="middle" font-family="sans-serif" font-size="19" font-weight="bold" fill="#111">How SandCastle blocks a network attempt</text>
+
+  <!-- workload -->
+  <rect x="220" y="42" width="320" height="52" rx="10" fill="#f6f8fa" stroke="#30363d" stroke-width="1.5"/>
+  <text x="380" y="64" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#111">Your code + third-party deps</text>
+  <text x="380" y="83" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#57606a">run inside the sandbox at /work</text>
+
+  <!-- attempt arrow -->
+  <line x1="380" y1="94" x2="380" y2="120" stroke="#cf222e" stroke-width="3"/>
+  <polygon points="380,128 374,118 386,118" fill="#cf222e"/>
+  <text x="394" y="114" font-family="sans-serif" font-size="12" fill="#cf222e">tries to reach the network</text>
+
+  <!-- layer 1 -->
+  <rect x="80" y="130" width="600" height="64" rx="10" fill="#ddf4ff" stroke="#0969da" stroke-width="1.5"/>
+  <text x="100" y="156" font-family="sans-serif" font-size="14" font-weight="bold" fill="#0550ae">Layer 1: network namespace</text>
+  <text x="100" y="176" font-family="sans-serif" font-size="12" fill="#0550ae">only loopback exists, there is no route out</text>
+
+  <line x1="380" y1="194" x2="380" y2="212" stroke="#57606a" stroke-width="2" stroke-dasharray="5,4"/>
+  <polygon points="380,220 374,210 386,210" fill="#57606a"/>
+  <text x="394" y="212" font-family="sans-serif" font-size="11" fill="#57606a">the attempt reaches a socket() call</text>
+
+  <!-- layer 2 -->
+  <rect x="80" y="222" width="600" height="64" rx="10" fill="#fff8c5" stroke="#bf8700" stroke-width="1.5"/>
+  <text x="100" y="248" font-family="sans-serif" font-size="14" font-weight="bold" fill="#7d4e00">Layer 2: seccomp-BPF, the kernel itself</text>
+  <text x="100" y="268" font-family="sans-serif" font-size="12" fill="#7d4e00">internet, packet and netlink socket() calls return EPERM</text>
+  <text x="656" y="258" text-anchor="middle" font-family="sans-serif" font-size="24" font-weight="bold" fill="#cf222e">&#10007;</text>
+  <text x="656" y="278" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#cf222e">blocked</text>
+
+  <line x1="380" y1="286" x2="380" y2="304" stroke="#57606a" stroke-width="2" stroke-dasharray="5,4"/>
+  <polygon points="380,312 374,302 386,302" fill="#57606a"/>
+  <text x="394" y="304" font-family="sans-serif" font-size="11" fill="#57606a">the tripwire shim saw it</text>
+
+  <!-- layer 3 -->
+  <rect x="80" y="314" width="600" height="64" rx="10" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="100" y="340" font-family="sans-serif" font-size="14" font-weight="bold" fill="#116329">Layer 3: Python tripwire shim</text>
+  <text x="100" y="360" font-family="sans-serif" font-size="12" fill="#116329">records which file tried, the target, and the kind of attempt</text>
+
+  <line x1="380" y1="378" x2="380" y2="396" stroke="#57606a" stroke-width="2"/>
+  <polygon points="380,404 374,394 386,394" fill="#57606a"/>
+
+  <!-- report -->
+  <rect x="180" y="406" width="400" height="70" rx="10" fill="#30363d"/>
+  <text x="380" y="434" text-anchor="middle" font-family="sans-serif" font-size="14" font-weight="bold" fill="#ffffff">network-attempts.jsonl</text>
+  <text x="380" y="456" text-anchor="middle" font-family="sans-serif" font-size="12" fill="#c9d1d9">read it with: sandcastle report</text>
+</svg>
