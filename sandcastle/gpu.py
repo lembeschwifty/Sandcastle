@@ -117,7 +117,7 @@ def enumerate_devices(profile: str, dev_root: str = DEV_ROOT) -> list:
 
 
 def host_summary(dev_root: str = DEV_ROOT) -> "str | None":
-    """One-line GPU capability summary for doctor; None when no AMD GPU."""
+    """One-line GPU capability summary for `probes`; None when no AMD GPU."""
     st = _char_node(os.path.join(dev_root, _KFD))
     if st is None:
         return None

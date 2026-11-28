@@ -56,8 +56,8 @@ class Console:
         self.runs: dict = {}
         self._runs_lock = threading.Lock()
         self._next_run_id = 1
-        self._doctor_lock = threading.Lock()
-        self._doctor = {"status": "running", "probes": [], "ok": None}
+        self._probes_lock = threading.Lock()
+        self._probes = {"status": "running", "probes": [], "ok": None}
         threading.Thread(target=self._probe_host, daemon=True).start()
 
     # -- spec -----------------------------------------------------------
@@ -74,20 +74,20 @@ class Console:
         os.replace(tmp, self.spec_path)
         return spec
 
-    # -- doctor -----------------------------------------------------------
+    # -- probes -----------------------------------------------------------
 
     def _probe_host(self) -> None:
-        ok, probes = self._run_doctor()
-        with self._doctor_lock:
-            self._doctor = {"status": "done", "ok": ok, "probes": probes}
+        ok, probes = self._run_probes()
+        with self._probes_lock:
+            self._probes = {"status": "done", "ok": ok, "probes": probes}
 
-    def _run_doctor(self):
+    def _run_probes(self):
         import io
         import contextlib
-        from . import doctor
+        from . import probes
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = doctor.run_all()
+            rc = probes.run_all()
         probes = []
         for line in buf.getvalue().splitlines():
             m = re.match(r"^(PASS|FAIL|WARN)\s+(\S+)\s+(.*)$", line)
@@ -99,13 +99,13 @@ class Console:
                                "status": status})
         return rc == 0, probes
 
-    def doctor_snapshot(self) -> dict:
-        with self._doctor_lock:
-            return dict(self._doctor)
+    def probes_snapshot(self) -> dict:
+        with self._probes_lock:
+            return dict(self._probes)
 
-    def rerun_doctor(self) -> None:
-        with self._doctor_lock:
-            self._doctor = {"status": "running", "probes": [], "ok": None}
+    def rerun_probes(self) -> None:
+        with self._probes_lock:
+            self._probes = {"status": "running", "probes": [], "ok": None}
         threading.Thread(target=self._probe_host, daemon=True).start()
 
     # -- report -----------------------------------------------------------
@@ -254,7 +254,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if length > MAX_BODY_BYTES:
             return None, "body too large"
         if length == 0:
-            return {}, None  # bodyless POST (verify-cache, doctor, ...)
+            return {}, None  # bodyless POST (verify-cache, probes, ...)
         try:
             data = json.loads(self.rfile.read(length).decode("utf-8"))
         except (json.JSONDecodeError, UnicodeDecodeError):
@@ -285,7 +285,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 "spec": spec.raw,
                 "network": {"mode": spec.network_mode,
                             "strict": spec.network_strict},
-                "doctor": con.doctor_snapshot(),
+                "probes": con.probes_snapshot(),
                 "runs": con.recent_runs(),
             }
             self._send_json(payload)
@@ -361,8 +361,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             problems = con.verify_cache()
             self._send_json({"ok": not problems, "problems": problems})
             return
-        if route == "/api/doctor":
-            con.rerun_doctor()
+        if route == "/api/probes":
+            con.rerun_probes()
             self._send_json({"ok": True})
             return
         self._send_json({"error": "not found"}, 404)

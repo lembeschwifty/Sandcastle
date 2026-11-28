@@ -136,9 +136,9 @@ def _cmd_report(args) -> int:
     return 0
 
 
-def _cmd_doctor(args) -> int:
-    from . import doctor
-    return doctor.run_all()
+def _cmd_probes(args) -> int:
+    from . import probes
+    return probes.run_all()
 
 
 def _cmd_ui(args) -> int:
@@ -231,17 +231,17 @@ def build_parser() -> argparse.ArgumentParser:
                          help="emit machine-readable JSON instead")
     p_report.set_defaults(func=_cmd_report)
 
-    p_doctor = sub.add_parser(
-        "doctor", help="probe host sandbox capabilities",
+    p_probes = sub.add_parser(
+        "probes", help="probe host sandbox capabilities",
         description="Check whether this host can run locked-down "
                     "sandboxes unprivileged (namespaces, seccomp, "
                     "pivot_root, ...).")
-    p_doctor.set_defaults(func=_cmd_doctor)
+    p_probes.set_defaults(func=_cmd_probes)
 
     p_ui = sub.add_parser(
         "ui", help="launch the local web dashboard",
         description="Start the SandCastle Console: a zero-dependency web "
-                    "dashboard for specs, runs, reports, doctor and the "
+                    "dashboard for specs, runs, reports, probes and the "
                     "fetch gate. Binds to 127.0.0.1 only; a per-launch "
                     "session token (printed on startup) authorizes it.")
     p_ui.add_argument("--spec", default=None,

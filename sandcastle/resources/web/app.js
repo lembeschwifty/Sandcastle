@@ -88,19 +88,19 @@ async function loadOverview() {
   try { r = await api("/api/overview"); }
   catch (e) { view.innerHTML = '<p class="panel-error">Console unreachable: ' + esc(e.message) + "</p>"; return; }
   const d = r.data;
-  const doctor = d.doctor || { status: "running", probes: [] };
-  const probes = doctor.probes || [];
+  const probesState = d.probes || { status: "running", probes: [] };
+  const probes = probesState.probes || [];
   const passes = probes.filter((p) => p.status === "PASS").length;
   const degraded = probes.filter((p) => p.status === "DEGRADED").length;
   const warns = probes.filter((p) => p.status === "WARN").length;
   const strict = d.network && d.network.strict;
   const gpu = amdProfile(d.spec);
 
-  let doctorRows = "";
-  if (doctor.status === "running") {
-    doctorRows = '<p class="small">Probing host capabilities…</p>';
+  let probeRows = "";
+  if (probesState.status === "running") {
+    probeRows = '<p class="small">Probing host capabilities…</p>';
   } else {
-    doctorRows = '<table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
+    probeRows = '<table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
       probes.map((p) => {
         const cls = p.status === "PASS" ? "pass"
           : (p.status === "FAIL" ? "blocked" : "degraded");
@@ -123,8 +123,8 @@ async function loadOverview() {
       '<div class="card"><h2>Lockdown</h2><div class="big emerald">Active</div>' +
         '<div class="note">network: ' + esc(d.network ? d.network.mode : "off") +
         (strict ? " · strict (exit 78 on any attempt)" : " · strict off") + "</div></div>" +
-      '<div class="card"><h2>Doctor probes</h2><div class="big">' +
-        (doctor.status === "running" ? "…" : passes + "/" + probes.length + " pass") +
+      '<div class="card"><h2>Host probes</h2><div class="big">' +
+        (probesState.status === "running" ? "…" : passes + "/" + probes.length + " pass") +
         '</div><div class="note">' + advisory + "</div></div>" +
       '<div class="card"><h2>GPU</h2><div class="big">' +
         (gpu ? '<span class="emerald">AMD</span> · ' + esc(gpu) : "off") +
@@ -135,12 +135,12 @@ async function loadOverview() {
         '<div class="note">this console session</div></div>' +
     "</div>" +
     '<div class="grid2" style="margin-top:12px">' +
-      '<div class="card"><h2>Doctor — ' + ((doctor.probes || []).length) + " probes</h2>" + doctorRows + "</div>" +
+      '<div class="card"><h2>Probes (' + probes.length + ")</h2>" + probeRows + "</div>" +
       '<div><div class="card"><h2>Quick actions</h2>' +
         '<button class="action" data-goto="run">Run something in a sandbox <span>&rarr;</span></button>' +
         '<button class="action" data-goto="fetch">Fetch a dependency through the gate <span>&rarr;</span></button>' +
         '<button class="action" data-goto="spec">Edit the sandbox spec <span>&rarr;</span></button>' +
-        '<button class="action" id="redoctor">Re-run doctor probes <span>&#8635;</span></button>' +
+        '<button class="action" id="reprobes">Re-run probes <span>&#8635;</span></button>' +
       "</div>" +
       '<div class="card" style="margin-top:12px"><h2>Recent runs</h2>' +
         (runs.length
@@ -155,9 +155,9 @@ async function loadOverview() {
 
   view.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click",
     () => document.querySelector('#nav button[data-view="' + b.dataset.goto + '"]').click()));
-  const redoctor = view.querySelector("#redoctor");
-  if (redoctor) redoctor.addEventListener("click", async () => {
-    await api("/api/doctor", "POST", {});
+  const reprobes = view.querySelector("#reprobes");
+  if (reprobes) reprobes.addEventListener("click", async () => {
+    await api("/api/probes", "POST", {});
     setTimeout(loadOverview, 400);
   });
 }
@@ -193,7 +193,7 @@ async function loadSpec() {
           '>compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)</option>' +
           '<option value="full"' + (amdProfile(spec) === "full" ? " selected" : "") +
           '>full — adds graphics (/dev/dri/card*)</option>' +
-        '</select><div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). Doctor warns when no AMD GPU is present.</div></div>' +
+        '</select><div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when no AMD GPU is present.</div></div>' +
         '<div class="field"><label>Limits</label><div class="row">' +
           [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
            ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>

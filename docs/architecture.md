@@ -155,9 +155,9 @@ docs say: GPU on = trusted-code runs; hostile samples and unaudited
 third-party code = GPU off. The v2 VM boundary (Firecracker/gVisor
 roadmap item) is the answer for hostile code at scale.
 
-Doctor gains a `gpu-amd` probe with a WARN status: WARN never fails the
+The `probes` command gains a `gpu-amd` probe with a WARN status: WARN never fails the
 run (hosts without an AMD GPU stay fully supported); it informs. The
-console (spec editor, dashboard GPU card, doctor badges) surfaces the
+console (spec editor, dashboard GPU card, probe badges) surfaces the
 same information. util-linux 2.38+ is required for the `--map-group`
 fallback path only; the mknod strategy works with any util-linux.
 
@@ -168,7 +168,7 @@ group — if hardware testing shows a real distro needs two, that ships
 as a v0.2.1 item (parent-side gid_map writer), not silently.
 
 **Decision:** opt-in per-spec GPU key, mknod-then-bind strategies,
-WARN-capable doctor, no `/sys` in v0.2. Status: accepted (owner
+WARN-capable probes, no `/sys` in v0.2. Status: accepted (owner
 prototype review, Nov 2026).
 
 ## Known limitations (honest, by standing order)

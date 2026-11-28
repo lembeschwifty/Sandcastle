@@ -113,7 +113,7 @@ class ConsoleApiTests(unittest.TestCase):
                                   token=self.token)
         self.assertEqual(status, 200)
         self.assertEqual(payload["spec"]["version"], 1)
-        self.assertIn("doctor", payload)
+        self.assertIn("probes", payload)
         self.assertIn("runs", payload)
 
     def test_spec_roundtrip_and_validation(self):

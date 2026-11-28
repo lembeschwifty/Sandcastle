@@ -14,9 +14,9 @@ semantic versioning.
   sandbox tmpfs when the host allows it, else host-node bind with a
   `--map-group` GPU-device-group mapping (util-linux 2.38+). GPU requests
   are validated host-side and fail fast (exit 2, clean one-line error)
-  when no AMD GPU is present. Doctor gains a `gpu-amd` probe with a WARN
-  status that never fails the run; the console spec editor, dashboard and
-  doctor badges surface GPU state. Non-GPU specs are behavior-identical:
+  when no AMD GPU is present. The `probes` command gains a `gpu-amd`
+  probe with a WARN status that never fails the run; the console spec
+  editor, dashboard and probe badges surface GPU state. Non-GPU specs are behavior-identical:
   same flags, mounts, and seccomp filter. Known, documented tradeoff:
   GPU DMA can reach host memory (network and filesystem boundaries are
   unaffected); GPU on is for trusted workloads only. No `/sys` bind in
@@ -35,6 +35,12 @@ semantic versioning.
   (previously a crash path of the same bug).
 
 ### Changed
+- BREAKING: the `doctor` command is renamed to `probes` to match what it
+  does (capability probes of the host), module
+  `sandcastle.doctor` → `sandcastle.probes`, hard rename with no alias
+  (owner decision, before the 0.2.0 tag). The console follows: the
+  overview payload key `doctor` becomes `probes` and `POST /api/doctor`
+  becomes `POST /api/probes`.
 - Console nav: the first view is now labeled "Dashboard" (was
   "Overview"); the internal view id, JS keys, and `/api/overview`
   endpoint are unchanged for API stability.

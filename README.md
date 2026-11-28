@@ -8,7 +8,7 @@ Every network attempt from inside a sandbox — including attempts made by
 third-party dependencies — is **blocked** and **reported** for owner
 scrutiny, with the origin file that made the attempt.
 
-    python3 -m sandcastle.cli doctor
+    python3 -m sandcastle.cli probes
     python3 -m sandcastle.cli init
     python3 -m sandcastle.cli run -- python3 build_script.py
     python3 -m sandcastle.cli report
@@ -50,7 +50,7 @@ not pre-fetched. `verify-cache` re-hashes the cache to detect tampering.
 
 | Command | What it does |
 |---|---|
-| `doctor` | probe host sandbox capabilities (11 checks) |
+| `probes` | probe host sandbox capabilities (12 checks) |
 | `init` | write a starter `sandcastle.json` spec |
 | `run -- <cmd>` | run a command inside the sandbox |
 | `shell` | interactive shell inside the sandbox |
@@ -65,7 +65,7 @@ mode saw a network attempt.
 ## The SandCastle Console (`sandcastle ui`)
 
 A zero-dependency local web dashboard for the same five jobs the CLI
-does: doctor status, spec editing (validated before saving), sandbox
+does: probe status, spec editing (validated before saving), sandbox
 runs through the exact CLI code path, the network-attempt report, and
 the Pre-Build Dependency Gate. It binds to 127.0.0.1 only; a per-launch
 session token (printed on startup) authorizes every request, and the
@@ -94,7 +94,7 @@ unchanged) and the filesystem isolation; the **memory** boundary is
 deliberately relaxed: GPU DMA can reach host RAM through the kernel
 driver. GPU on = trusted code only; hostile or unaudited samples must
 run with the key omitted. See ADR-010 in `docs/architecture.md` for the
-full analysis. `sandcastle doctor` reports GPU presence (a WARN never
+full analysis. `sandcastle probes` reports GPU presence (a WARN never
 fails the run); a GPU spec on a host without an AMD GPU fails fast with
 an actionable error (exit 2). No `/sys` bind ships in v0.2.
 
@@ -109,7 +109,7 @@ an actionable error (exit 2). No `/sys` bind ships in v0.2.
 - **/dev fallback (LOW exposure)**: on hosts where unprivileged `mknod` is
   blocked, /dev falls back to a read-only bind of the host's /dev; host
   sockets reachable through it (e.g. /dev/log) remain reachable as a
-  data-only channel. `doctor` reports this as `degraded OK`.
+  data-only channel. `probes` reports this as `degraded OK`.
 - **Spec mounts are owner trust decisions**: a spec may bind any host path
   read-write into the sandbox; validation rejects `..` traversal and
   reserved targets, but what you choose to mount is on you.
@@ -123,7 +123,7 @@ an actionable error (exit 2). No `/sys` bind ships in v0.2.
 ## Development
 
     python3 -m unittest discover -s tests
-    python3 -m sandcastle.doctor
+    python3 -m sandcastle.probes
 
 See `docs/architecture.md` for the ADRs and
 `docs/scrutiny-protocol.md` for the dependency-gate protocol.

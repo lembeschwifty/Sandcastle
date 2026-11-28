@@ -302,8 +302,8 @@ class SandboxTests(unittest.TestCase):
         self.assertIn("blocked and reported", proc.stdout)
         self.assertIn("trynet.py", proc.stdout)
 
-    def test_doctor_probes_pass(self):
-        proc = run_cli(["doctor"])
+    def test_probes_command_passes(self):
+        proc = run_cli(["probes"])
         self.assertEqual(proc.returncode, 0)
         self.assertIn("All probes passed", proc.stdout)
 

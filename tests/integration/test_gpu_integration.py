@@ -2,7 +2,7 @@
 
 This build host has NO AMD GPU (stated honestly in the module
 docstring): the tests here cover the REAL end-to-end fail-fast path
-(CLI included), the doctor WARN semantics on a GPU-less host, and the
+(CLI included), the probes WARN semantics on a GPU-less host, and the
 console's handling of GPU specs over the real HTTP API. The
 GPU-present paths are covered by unit tests with probed mocks and
 await hardware verification on the owner's machine.
@@ -55,31 +55,31 @@ class GpuFailFastTests(unittest.TestCase):
         self.assertIn("gpu-off-ok", proc.stdout)
 
 
-class DoctorGpuWarnTests(unittest.TestCase):
+class ProbesGpuWarnTests(unittest.TestCase):
     def test_gpu_amd_probe_warns_never_fails_on_gpuless_host(self):
-        from sandcastle import doctor
-        ok, status, detail = doctor._run_probe("gpu-amd")
+        from sandcastle import probes
+        ok, status, detail = probes._run_probe("gpu-amd")
         if os.path.exists("/dev/kfd"):
             self.skipTest("host has a real AMD GPU")
         self.assertTrue(ok)
         self.assertEqual(status, "WARN")
         self.assertIn("/dev/kfd", detail)
 
-    def test_doctor_run_all_passes_with_warning(self):
-        # full doctor: the WARN probe must not fail the overall run
-        from sandcastle import doctor
+    def test_probes_run_all_passes_with_warning(self):
+        # full probes run: the WARN probe must not fail the overall run
+        from sandcastle import probes
         import io
         import contextlib
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = doctor.run_all()
+            rc = probes.run_all()
         self.assertEqual(rc, 0)
         self.assertIn("WARN  gpu-amd", buf.getvalue())
         self.assertIn("1 warning(s)", buf.getvalue())
 
     def test_probe_body_direct(self):
-        from sandcastle import doctor
-        out = doctor._probe_body("gpu-amd")
+        from sandcastle import probes
+        out = probes._probe_body("gpu-amd")
         self.assertTrue(out.startswith("OK") or out.startswith("WARN"))
 
 
@@ -145,14 +145,14 @@ class ConsoleGpuApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["spec"]["gpu"]["amd"]["profile"], "full")
 
-    def test_doctor_snapshot_includes_gpu_probe(self):
-        # wait for the background doctor to finish (bounded)
+    def test_probes_snapshot_includes_gpu_probe(self):
+        # wait for the background probes run to finish (bounded)
         import time
         deadline = time.time() + 90
-        snapshot = self.console.doctor_snapshot()
+        snapshot = self.console.probes_snapshot()
         while snapshot["status"] == "running" and time.time() < deadline:
             time.sleep(0.5)
-            snapshot = self.console.doctor_snapshot()
+            snapshot = self.console.probes_snapshot()
         names = [p["name"] for p in snapshot["probes"]]
         self.assertIn("gpu-amd", names)
         if not os.path.exists("/dev/kfd"):
