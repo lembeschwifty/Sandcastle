@@ -15,6 +15,7 @@ import tempfile
 import os
 
 from ..spec import Spec
+from .. import gpu
 
 NS_FLAGS = (
     "--user", "--map-root-user",
@@ -24,6 +25,41 @@ NS_FLAGS = (
 
 class DriverError(RuntimeError):
     pass
+
+
+def plan_gpu(spec: Spec) -> dict:
+    """Validate a GPU request and pick the passthrough strategy.
+
+    Returns {"profile", "strategy", "flags"}: flags is the complete
+    unshare flag list to use for this run. Non-GPU specs keep the exact
+    historical NS_FLAGS (no behavior change). GPU requests are validated
+    host-side before anything is launched, so a missing GPU fails fast
+    with an actionable message instead of a confusing in-sandbox error.
+    """
+    profile = spec.gpu_amd_profile
+    if not profile:
+        return {"profile": None, "strategy": None, "flags": list(NS_FLAGS)}
+
+    devices = gpu.enumerate_devices(profile)  # fail fast (GpuError)
+    if gpu.mknod_capable():
+        # the sandbox mknods its own 0666 nodes on its tmpfs /dev; the
+        # standard root mapping is sufficient
+        return {"profile": profile, "strategy": "mknod", "flags": list(NS_FLAGS)}
+
+    # mknod unavailable: bind the host nodes, and map the GPU device
+    # group so the sandboxed process can open them (unshare --map-group
+    # maps ns gid 0 -> host device group; the group bits then apply).
+    kfd_gid = devices[0].gid
+    if kfd_gid not in {os.getgid(), *os.getgroups()}:
+        raise DriverError(
+            f"gpu.amd: this host does not allow device-mknod inside user "
+            f"namespaces, so the sandbox needs the GPU device group "
+            f"(gid {kfd_gid}) to open the devices; add this user to that "
+            f"group and try again")
+    flags = [f for f in NS_FLAGS if f != "--map-root-user"]
+    flags.extend((f"--map-user={os.getuid()}", f"--map-group={kfd_gid}"))
+    return {"profile": profile, "strategy": "bind", "flags": flags}
+
 
 
 class LinuxDriver:
@@ -63,10 +99,18 @@ class LinuxDriver:
         with open(spec_path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
 
+        # GPU passthrough (ADR-010): validated + strategy picked host-side;
+        # the strategy reaches the stage-2 launcher through the environment
+        # (never written into the spec, which is strictly validated).
+        gpu_plan = plan_gpu(spec)
+        if gpu_plan["profile"]:
+            extra_env = dict(extra_env or {})
+            extra_env["SANDCASTLE_GPU_STRATEGY"] = gpu_plan["strategy"]
+
         stage = tempfile.mkdtemp(prefix="sandcastle-stage-")
         inner = [sys.executable, "-m", "sandcastle.launch",
                  spec_path, stage, "--", *cmd]
-        argv = ["unshare", *NS_FLAGS, *inner]
+        argv = ["unshare", *gpu_plan["flags"], *inner]
 
         env = dict(os.environ)
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

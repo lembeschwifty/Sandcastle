@@ -109,6 +109,68 @@ spec saves validated before writing. Fetch distinguishes gate denial
 accepted. (v0.2 may revisit live output streaming; v0.1 buffers output
 until run completion.)
 
+## ADR-010: AMD GPU passthrough is opt-in, spec-scoped, and honest about DMA
+
+Owner decision (Nov 2026): SandCastle gets AMD GPU support for GPU
+compute (ROCm/HIP/OpenCL) and graphics (Vulkan/GL) workloads, opt-in per
+spec, default off. A spec opts in with `"gpu": {"amd": {"profile":
+"compute" | "full"}}` (or `"amd": true` for the default `compute`
+profile). Non-GPU specs are byte-identical in behavior: same namespace
+flags, same mounts, same seccomp filter.
+
+Profiles: `compute` exposes `/dev/kfd` plus every `/dev/dri/renderD*`;
+`full` additionally exposes every `/dev/dri/card*`. These are the only
+read-write device mounts in the sandbox, and only when opted in. The
+owner's decision (Nov 2026): NO `/sys` bind ships in v0.2 — if hardware
+testing shows the ROCm runtime needs sysfs topology, that surfaces as a
+documented follow-up, not a silent widening of host exposure.
+
+Two exposure strategies, probed empirically per run (never assumed):
+(1) when `mknod` succeeds inside a user namespace, the sandbox creates
+its own 0666 device nodes on its tmpfs `/dev` (the namespace owns the
+tmpfs, so permissions are ours to grant; the standard `--map-root-user`
+mapping suffices); (2) when `mknod` is blocked (as on some hardened
+hosts), the driver bind-mounts the host nodes and replaces
+`--map-root-user` with `--map-user=<uid> --map-group=<gid of /dev/kfd>`,
+so namespace gid 0 maps onto the GPU device group and the group
+permission bits apply. The strategy travels to the stage-2 launcher
+through the environment (`SANDCASTLE_GPU_STRATEGY`), never through the
+spec (which is strictly validated) and never into the workload
+environment (rebuilt from scratch). Requests are validated host-side
+before anything is launched: no GPU means a clean one-line failure with
+an actionable message, exit 2 — a GPU run must never quietly fall back
+to running without the GPU.
+
+Security analysis (owner-approved tradeoff, stated in full): GPU device
+nodes grant driver-mediated DMA to host memory. GPU-enabled runs keep
+the network boundary (netns + seccomp, zero egress — the property the
+owner's security-tooling use case depends on) and the filesystem
+boundary (no new mounts, no new syscalls that escape isolation), but
+the MEMORY boundary is deliberately relaxed: a GPU-enabled workload can
+potentially read host RAM through the driver's DMA machinery (write
+access requires a driver bug; on IOMMU-equipped hosts that path is
+hardened but not closed). This is inherent to GPU passthrough — the
+same property Docker/Kubernetes GPU containers have — and is why the
+docs say: GPU on = trusted-code runs; hostile samples and unaudited
+third-party code = GPU off. The v2 VM boundary (Firecracker/gVisor
+roadmap item) is the answer for hostile code at scale.
+
+Doctor gains a `gpu-amd` probe with a WARN status: WARN never fails the
+run (hosts without an AMD GPU stay fully supported); it informs. The
+console (spec editor, dashboard GPU card, doctor badges) surfaces the
+same information. util-linux 2.38+ is required for the `--map-group`
+fallback path only; the mknod strategy works with any util-linux.
+
+Known limitation (honest): multi-group hosts (e.g. distros where
+`card*` is group `video` while `kfd`/`renderD*` are group `render`) are
+covered by the mknod strategy, but the bind strategy maps exactly one
+group — if hardware testing shows a real distro needs two, that ships
+as a v0.2.1 item (parent-side gid_map writer), not silently.
+
+**Decision:** opt-in per-spec GPU key, mknod-then-bind strategies,
+WARN-capable doctor, no `/sys` in v0.2. Status: accepted (owner
+prototype review, Nov 2026).
+
 ## Known limitations (honest, by standing order)
 
 - Shared kernel: containment, not 0-day defense.

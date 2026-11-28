@@ -26,18 +26,24 @@ PROBES = (
     "egress",
     "seccomp",
     "rlimit",
+    "gpu-amd",
 )
 
 
 def _run_probe(name: str):
-    """Run one probe in a subprocess; returns (ok, detail)."""
+    """Run one probe in a subprocess; returns (ok, status, detail).
+
+    status is PASS, WARN, or FAIL. WARN means "not available here, and
+    that is fine": a warning never fails the doctor run (hosts without
+    an AMD GPU stay fully supported); it only informs.
+    """
     env = dict(os.environ)
     env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
 
     if name == "unshare-binary":
         if shutil.which("unshare"):
-            return True, "unshare found on PATH"
-        return False, "util-linux 'unshare' missing"
+            return True, "PASS", "unshare found on PATH"
+        return False, "FAIL", "util-linux 'unshare' missing"
 
     ns = ["unshare", "--user", "--map-root-user", "--mount",
           "--pid", "--fork", "--net", "--ipc", "--uts"]
@@ -46,12 +52,16 @@ def _run_probe(name: str):
         proc = subprocess.run([*ns, *inner], env=env, capture_output=True,
                                text=True, timeout=60)
     except FileNotFoundError:
-        return False, "unshare failed to start"
+        return False, "FAIL", "unshare failed to start"
     except subprocess.TimeoutExpired:
-        return False, "probe timed out"
-    if proc.returncode == 0 and proc.stdout.startswith("OK"):
-        return True, proc.stdout[3:].strip()
-    return False, (proc.stdout + proc.stderr).strip()[:200] or f"exit {proc.returncode}"
+        return False, "FAIL", "probe timed out"
+    out = (proc.stdout or "").strip()
+    if proc.returncode == 0 and out.startswith("OK"):
+        return True, "PASS", out[3:].strip()
+    if proc.returncode == 0 and out.startswith("WARN"):
+        return True, "WARN", out[5:].strip()
+    return False, "FAIL", ((proc.stdout + proc.stderr).strip()[:200]
+                           or f"exit {proc.returncode}")
 
 
 def _probe_body(name: str) -> str:
@@ -181,6 +191,14 @@ def _probe_body(name: str) -> str:
                 return "OK rlimits applied (RLIMIT_NOFILE=64)"
             return "FAIL rlimit did not stick"
 
+        if name == "gpu-amd":
+            from . import gpu
+            summary = gpu.host_summary()
+            if summary is None:
+                return ("WARN no AMD GPU on this host (/dev/kfd missing); "
+                        "specs with gpu.amd fail fast with a clear error")
+            return f"OK {summary}"
+
         return f"FAIL unknown probe {name}"
     except Exception as exc:  # probe isolation: report, never crash the doctor
         return f"FAIL {type(exc).__name__}: {exc}"
@@ -189,15 +207,17 @@ def _probe_body(name: str) -> str:
 def run_all() -> int:
     results = []
     for name in PROBES:
-        ok, detail = _run_probe(name)
-        results.append((name, ok, detail))
-        status = "PASS" if ok else "FAIL"
+        ok, status, detail = _run_probe(name)
+        results.append((name, ok, status, detail))
         print(f"{status}  {name:18} {detail}")
-    failed = [name for name, ok, _ in results if not ok]
+    failed = [name for name, ok, _, _ in results if not ok]
+    warns = [name for name, ok, st, _ in results if ok and st == "WARN"]
     if failed:
         print(f"\n{len(failed)} probe(s) failed: {', '.join(failed)}")
         return 1
-    print("\nAll probes passed: this host can run locked-down sandboxes "
+    suffix = f" ({len(warns)} warning(s))" if warns else ""
+    print("\nAll probes passed" + suffix +
+          ": this host can run locked-down sandboxes "
           "fully unprivileged.")
     return 0
 

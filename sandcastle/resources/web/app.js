@@ -74,6 +74,13 @@ document.querySelectorAll("#nav button").forEach((btn) => {
 });
 
 /* ---- overview ------------------------------------------------------------ */
+function amdProfile(spec) {
+  const amd = spec && spec.gpu && spec.gpu.amd;
+  if (amd === true) return "compute";
+  if (amd && typeof amd === "object") return amd.profile || "compute";
+  return null;
+}
+
 async function loadOverview() {
   const view = views.overview;
   view.innerHTML = '<p class="hint">Loading host status…</p>';
@@ -82,24 +89,33 @@ async function loadOverview() {
   catch (e) { view.innerHTML = '<p class="panel-error">Console unreachable: ' + esc(e.message) + "</p>"; return; }
   const d = r.data;
   const doctor = d.doctor || { status: "running", probes: [] };
-  const passes = (doctor.probes || []).filter((p) => p.status === "PASS").length;
-  const degraded = (doctor.probes || []).filter((p) => p.status === "DEGRADED").length;
+  const probes = doctor.probes || [];
+  const passes = probes.filter((p) => p.status === "PASS").length;
+  const degraded = probes.filter((p) => p.status === "DEGRADED").length;
+  const warns = probes.filter((p) => p.status === "WARN").length;
   const strict = d.network && d.network.strict;
+  const gpu = amdProfile(d.spec);
 
   let doctorRows = "";
   if (doctor.status === "running") {
     doctorRows = '<p class="small">Probing host capabilities…</p>';
   } else {
     doctorRows = '<table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
-      (doctor.probes || []).map((p) =>
-        "<tr><td><div class='mono'>" + esc(p.name) + "</div>" +
+      probes.map((p) => {
+        const cls = p.status === "PASS" ? "pass"
+          : (p.status === "FAIL" ? "blocked" : "degraded");
+        return "<tr><td><div class='mono'>" + esc(p.name) + "</div>" +
         "<div class='small'>" + esc(p.detail) + "</div></td>" +
-        "<td><span class='badge " + (p.status === "PASS" ? "pass" : "degraded") +
-        "'>" + esc(p.status) + "</span></td></tr>").join("") +
+        "<td><span class='badge " + cls +
+        "'>" + esc(p.status) + "</span></td></tr>";
+      }).join("") +
       "</tbody></table>";
   }
 
   const runs = d.runs || [];
+  const advisory = [degraded ? degraded + " degraded-OK" : null,
+                     warns ? warns + " warning(s)" : null]
+    .filter(Boolean).join(" · ") || "all green";
   view.innerHTML =
     "<h1>Host status</h1>" +
     '<p class="hint">Live lockdown health, probe results and what the sandboxes have been stopping.</p>' +
@@ -108,8 +124,13 @@ async function loadOverview() {
         '<div class="note">network: ' + esc(d.network ? d.network.mode : "off") +
         (strict ? " · strict (exit 78 on any attempt)" : " · strict off") + "</div></div>" +
       '<div class="card"><h2>Doctor probes</h2><div class="big">' +
-        (doctor.status === "running" ? "…" : passes + "/" + (doctor.probes || []).length + " pass") +
-        '</div><div class="note">' + (degraded ? degraded + " degraded-OK" : "all green") + "</div></div>" +
+        (doctor.status === "running" ? "…" : passes + "/" + probes.length + " pass") +
+        '</div><div class="note">' + advisory + "</div></div>" +
+      '<div class="card"><h2>GPU</h2><div class="big">' +
+        (gpu ? '<span class="emerald">AMD</span> · ' + esc(gpu) : "off") +
+        '</div><div class="note">' + (gpu
+          ? "opt-in per spec; network lockdown intact (ADR-010)"
+          : "opt-in per spec (AMD compute/graphics)") + "</div></div>" +
       '<div class="card"><h2>Session runs</h2><div class="big">' + runs.length + "</div>" +
         '<div class="note">this console session</div></div>' +
     "</div>" +
@@ -165,6 +186,14 @@ async function loadSpec() {
         '</select><div class="small" id="mode-note"></div></div>' +
         '<div class="field"><label><input type="checkbox" id="f-strict" style="width:auto;margin-right:6px"' +
         (net.strict ? " checked" : "") + '>Strict mode — any blocked attempt fails the run (exit 78)</label></div>' +
+        '<div class="field"><label><input type="checkbox" id="f-gpu-amd" style="width:auto;margin-right:6px"' +
+        (amdProfile(spec) ? " checked" : "") + '>AMD GPU passthrough — opt-in (ADR-010)</label>' +
+        '<select id="f-gpu-profile" style="margin-top:6px">' +
+          '<option value="compute"' + (amdProfile(spec) !== "full" ? " selected" : "") +
+          '>compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)</option>' +
+          '<option value="full"' + (amdProfile(spec) === "full" ? " selected" : "") +
+          '>full — adds graphics (/dev/dri/card*)</option>' +
+        '</select><div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). Doctor warns when no AMD GPU is present.</div></div>' +
         '<div class="field"><label>Limits</label><div class="row">' +
           [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
            ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>
@@ -183,6 +212,7 @@ async function loadSpec() {
   const fields = {
     workdir: view.querySelector("#f-workdir"), mode: view.querySelector("#f-mode"),
     strict: view.querySelector("#f-strict"), mounts: view.querySelector("#f-mounts"),
+    gpuAmd: view.querySelector("#f-gpu-amd"), gpuProfile: view.querySelector("#f-gpu-profile"),
     limits: {}, result: view.querySelector("#spec-result"),
     preview: view.querySelector("#spec-preview"), note: view.querySelector("#mode-note"),
   };
@@ -202,12 +232,16 @@ async function loadSpec() {
         if (!m) return null;
         return { host: m[1], to: m[2], mode: m[3] ? "rw" : "ro" };
       }).filter(Boolean);
-    return {
+    const next = {
       version: 1, workdir: fields.workdir.value || ".",
       network: { mode: fields.mode.value, strict: fields.strict.checked },
       filesystem: { mounts: mounts }, limits: lim,
       env: (spec.env || { pass: [], set: {} }), offline: (spec.offline || { pip: true, npm: false }),
     };
+    if (fields.gpuAmd.checked) {
+      next.gpu = { amd: { profile: fields.gpuProfile.value } };
+    }
+    return next;
   }
 
   function refresh() {

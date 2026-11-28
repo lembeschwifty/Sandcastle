@@ -28,7 +28,7 @@ import stat
 import struct
 import sys
 
-from . import mounts, seccomp
+from . import gpu, mounts, seccomp
 from .spec import Spec
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,6 +105,36 @@ def _setup_tmp(root: str) -> None:
     _makedirs(os.path.join(root, "tmp"))
     mounts.mount("tmpfs", os.path.join(root, "tmp"), "tmpfs", 0,
                  b"mode=1777,size=256m")
+
+
+def _setup_gpu(root: str, devices: list, strategy: str) -> None:
+    """Expose the planned GPU device nodes inside the sandbox /dev (ADR-010).
+
+    These are the ONLY read-write device mounts in the sandbox, and they
+    exist only for specs that opt in. Failure is fatal, never silent:
+    a GPU run that cannot get its devices must not quietly fall back to
+    running without them.
+
+    mknod strategy: create 0666 nodes on the tmpfs /dev (no group mapping
+    needed; permissions are ours to grant because the tmpfs belongs to
+    this namespace). bind strategy: bind the host nodes (the driver has
+    mapped the GPU device group so they are openable); also used as the
+    per-device fallback when a mknod unexpectedly fails.
+    """
+    for node in devices:
+        dest = os.path.join(root, node.path.lstrip("/"))
+        _makedirs(os.path.dirname(dest))
+        if strategy == "mknod":
+            try:
+                os.mknod(dest, 0o666 | stat.S_IFCHR,
+                         os.makedev(node.major, node.minor))
+                continue
+            except OSError:
+                pass  # fall through to the bind strategy for this device
+        try:
+            mounts.bind(node.path, dest, ro=False)
+        except OSError as exc:
+            _die(f"gpu: cannot expose {node.path} inside the sandbox: {exc}")
 
 
 def _install_shim(root: str) -> None:
@@ -218,6 +248,18 @@ def main(argv) -> int:
     _setup_dev(root)
     _setup_proc(root)
     _setup_tmp(root)
+
+    # 4.5. GPU device passthrough (ADR-010), before the pivot so the host
+    #      device nodes are still reachable as bind sources. The spec is
+    #      the source of truth for the profile; the strategy (mknod vs
+    #      bind) is chosen host-side by the driver and passed through the
+    #      environment. It never reaches the workload: _build_env below
+    #      constructs the workload environment from scratch.
+    gpu_profile = spec.gpu_amd_profile
+    if gpu_profile:
+        devices = gpu.enumerate_devices(gpu_profile)
+        strategy = os.environ.get("SANDCASTLE_GPU_STRATEGY", "mknod")
+        _setup_gpu(root, devices, strategy)
 
     # 7. workdir (rw) + extra mounts from the spec
     _makedirs(os.path.join(root, "work"))

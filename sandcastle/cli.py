@@ -7,7 +7,8 @@ import os
 import sys
 
 from . import __version__, depcache, report
-from .drivers import get_driver
+from .drivers import DriverError, get_driver
+from .gpu import GpuError
 from .spec import SPEC_FILENAME, Spec, SpecError
 
 
@@ -266,6 +267,11 @@ def main(argv=None) -> int:
     try:
         return args.func(args)
     except SpecError as exc:
+        print(f"sandcastle: {exc}", file=sys.stderr)
+        return 2
+    except (DriverError, GpuError) as exc:
+        # environment cannot satisfy the request (GPU missing, driver
+        # unavailable): a clean one-line error, never a traceback
         print(f"sandcastle: {exc}", file=sys.stderr)
         return 2
 

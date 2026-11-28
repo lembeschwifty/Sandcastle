@@ -77,8 +77,26 @@ packages: Python stdlib `http.server` plus hand-written HTML/CSS/JS.
 A spec is a `sandcastle.json` file: `workdir`, `network.mode`
 (`off` default, or `loopback` for 127.x-only), `network.strict`,
 `filesystem.mounts` (host → target, `ro`/`rw`; `..` traversal and reserved
-targets are rejected), `limits`, `env` allow/set, and `offline` pip/npm
-flags. Unknown keys are rejected so mistakes fail fast.
+targets are rejected), `limits`, `env` allow/set, `offline` pip/npm
+flags, and an opt-in `gpu` key. Unknown keys are rejected so mistakes
+fail fast.
+
+## AMD GPU support (opt-in)
+
+Add `"gpu": {"amd": {"profile": "compute"}}` to a spec (or
+`"gpu": {"amd": true}`; omit the key entirely for the default: off).
+
+- `compute`: `/dev/kfd` + render nodes — ROCm/HIP/OpenCL workloads
+- `full`: additionally `/dev/dri/card*` — Vulkan/GL graphics
+
+GPU-enabled runs keep the network lockdown (zero egress, seccomp
+unchanged) and the filesystem isolation; the **memory** boundary is
+deliberately relaxed: GPU DMA can reach host RAM through the kernel
+driver. GPU on = trusted code only; hostile or unaudited samples must
+run with the key omitted. See ADR-010 in `docs/architecture.md` for the
+full analysis. `sandcastle doctor` reports GPU presence (a WARN never
+fails the run); a GPU spec on a host without an AMD GPU fails fast with
+an actionable error (exit 2). No `/sys` bind ships in v0.2.
 
 ## Security notes and honest limitations
 

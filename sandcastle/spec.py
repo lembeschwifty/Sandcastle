@@ -15,6 +15,10 @@ DEFAULT_ENV_PASS = ("LANG", "LC_ALL", "TERM", "TZ")
 NETWORK_MODES = ("off", "loopback")
 MOUNT_MODES = ("ro", "rw")
 
+# AMD GPU passthrough profiles (ADR-010). Defined here (not in gpu.py)
+# so spec validation never imports runtime modules.
+GPU_PROFILES = ("compute", "full")
+
 # Mount targets the sandbox builds itself; spec mounts must not shadow
 # them (would break pivot_root, the fresh /proc, /dev, /tmp, /work, or
 # the cache mount).
@@ -100,6 +104,17 @@ class Spec:
         return self.raw.get("offline", {"pip": True, "npm": False})
 
     @property
+    def gpu_amd_profile(self) -> "str | None":
+        """The AMD GPU profile for this run, or None when GPU is off."""
+        gpu = self.raw.get("gpu", {})
+        amd = gpu.get("amd")
+        if amd is True:
+            return "compute"
+        if amd is False or amd is None:
+            return None
+        return amd.get("profile", "compute")
+
+    @property
     def cache_dir(self) -> str:
         return os.path.join(self.workdir, ".sandcastle", "cache")
 
@@ -114,7 +129,7 @@ class Spec:
             raise SpecError("spec must be a JSON object")
         allowed = {
             "version", "workdir", "network", "filesystem", "limits",
-            "env", "offline",
+            "env", "offline", "gpu",
         }
         unknown = set(self.raw) - allowed
         if unknown:
@@ -199,3 +214,30 @@ class Spec:
         unknown_off = set(offline) - {"pip", "npm"}
         if unknown_off:
             raise SpecError(f"unknown offline key(s): {', '.join(sorted(unknown_off))}")
+
+        # -- GPU passthrough (ADR-010): opt-in, strict, default off -----
+        gpu = self.raw.get("gpu", {})
+        if not isinstance(gpu, dict):
+            raise SpecError("gpu must be an object")
+        unknown_gpu = set(gpu) - {"amd"}
+        if unknown_gpu:
+            raise SpecError(f"unknown gpu key(s): {', '.join(sorted(unknown_gpu))}")
+        if "gpu" in self.raw and "amd" not in gpu:
+            raise SpecError("gpu requires an 'amd' key (other vendors are v2)")
+        amd = gpu.get("amd")
+        if amd is True or amd is False:
+            pass  # true = default profile (compute); false = explicitly off
+        elif isinstance(amd, dict):
+            unknown_amd = set(amd) - {"profile"}
+            if unknown_amd:
+                raise SpecError(
+                    f"unknown gpu.amd key(s): {', '.join(sorted(unknown_amd))}")
+            profile = amd.get("profile", "compute")
+            if profile not in GPU_PROFILES:
+                raise SpecError(
+                    f"gpu.amd.profile must be one of {GPU_PROFILES}")
+        elif amd is not None:
+            raise SpecError(
+                "gpu.amd must be true, false, or an object with an "
+                "optional 'profile' key")
+

@@ -90,7 +90,7 @@ class Console:
             rc = doctor.run_all()
         probes = []
         for line in buf.getvalue().splitlines():
-            m = re.match(r"^(PASS|FAIL)\s+(\S+)\s+(.*)$", line)
+            m = re.match(r"^(PASS|FAIL|WARN)\s+(\S+)\s+(.*)$", line)
             if m:
                 status, name, detail = m.groups()
                 if "degraded" in detail.lower():

@@ -4,7 +4,25 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
-## [Unreleased]
+## [0.2.0] - 2026-11-28
+
+### Added
+- AMD GPU support (ADR-010), opt-in per spec, default off:
+  `"gpu": {"amd": {"profile": "compute" | "full"}}`. `compute` exposes
+  `/dev/kfd` + render nodes (ROCm/HIP/OpenCL); `full` adds `/dev/dri/card*`
+  (Vulkan/GL). Two exposure strategies probed per run: mknod on the
+  sandbox tmpfs when the host allows it, else host-node bind with a
+  `--map-group` GPU-device-group mapping (util-linux 2.38+). GPU requests
+  are validated host-side and fail fast (exit 2, clean one-line error)
+  when no AMD GPU is present. Doctor gains a `gpu-amd` probe with a WARN
+  status that never fails the run; the console spec editor, dashboard and
+  doctor badges surface GPU state. Non-GPU specs are behavior-identical:
+  same flags, mounts, and seccomp filter. Known, documented tradeoff:
+  GPU DMA can reach host memory (network and filesystem boundaries are
+  unaffected); GPU on is for trusted workloads only. No `/sys` bind in
+  this version.
+- CLI: driver/GPU errors now print a clean one-line message (exit 2)
+  instead of a traceback.
 
 ### Fixed
 - Console API: `POST /api/spec` with a missing or non-object `spec` key
