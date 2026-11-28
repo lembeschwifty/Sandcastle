@@ -33,16 +33,11 @@ Three independent layers, so a bug in one is not an escape:
    and the kind of attempt to `network-attempts.jsonl`, which the
    `report` command turns into a readable summary.
 
-The same flow as a picture:
-
-```mermaid
-flowchart TD
-  code["Your code + third-party dependencies<br />run inside the sandbox at /work"] -->|"tries to reach the network"| l1
-  l1["<b>Layer 1: network namespace</b><br />loopback only, no route out exists"] -->|"attempt still alive"| l2
-  l2["<b>Layer 2: seccomp-BPF</b><br />the kernel denies internet, packet and netlink<br />socket() calls with EPERM"] -->|"attempt blocked"| l3
-  l3["<b>Layer 3: Python tripwire shim</b><br />records the origin file, target and kind"] --> log["network-attempts.jsonl"]
-  log --> report["sandcastle report<br />for owner scrutiny"]
-```
+<p align="center">
+  <img src="docs/img/network-lockdown.svg"
+       alt="A network attempt from the workload passes through three lockdown layers: no route out (network namespace), the kernel denies the socket() call (seccomp), and the tripwire records which file tried. The result lands in network-attempts.jsonl, read with sandcastle report."
+       width="760">
+</p>
 
 The filesystem is isolated too: the sandbox gets a fresh temporary
 root, system directories are bound in read-only (recursively, so
