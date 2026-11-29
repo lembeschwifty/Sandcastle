@@ -243,5 +243,6 @@ amendment, Nov 2026).
 - Native attribution requires a seccomp(2)-capable host; elsewhere the
   default (Python-level tripwire) applies and attribution specs fail fast.
 - macOS/Windows drivers deferred to v2 with hardware testing.
-- The UI prototype (SandCastle Console) is a React design artifact; a
-  zero-dependency local web dashboard is the planned in-repo form.
+- The UI prototype (SandCastle Console) is a React design artifact; the
+  shipped in-repo UI is the zero-dependency local web dashboard
+  (`sandcastle ui`, ADR-009).

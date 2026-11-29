@@ -3,7 +3,7 @@
 The product-side embodiment of the owner's Pre-Build Dependency Gate
 standing order: *third-party dependency downloads are allowed only in
 the initial build phase, only with the mission owner's explicit approval
-for each package, and only after the Security Auditer (URL) scrutinizes
+for each package, and only after the Security Auditor (URL) scrutinizes
 the package. Every approved dependency is recorded with name, version,
 source, and hash.*
 
@@ -20,7 +20,7 @@ source, and hash.*
    - `dep-scrutiny.json` — a scrutiny record per fetch: tool, packages,
      approver, and status `pending URL review`.
 
-## The review (URL, Security Auditer)
+## The review (URL, Security Auditor)
 
 Before fetched artifacts are used in a build, each package is scrutinized
 for:
@@ -32,7 +32,7 @@ for:
 - **Safer alternatives** (smaller, better-maintained equivalents)
 
 Findings are filed to the mission owner, who decides: accept, substitute,
-or reject. Nothing is used until the record moves to reviewed.
+or reject. Nothing is used until the record's status moves from `pending URL review` to `reviewed`.
 
 ## In-sandbox enforcement
 

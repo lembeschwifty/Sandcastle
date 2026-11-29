@@ -23,7 +23,7 @@ python3 -m sandcastle.cli report      # see what tried to reach the network
 Three independent layers, so a bug in one is not an escape:
 
 1. **No route out.** Each sandbox gets its own network namespace with
-   only loopback inside. There is no path to the internet to find.
+   only loopback inside. There is no route to the internet at all.
 2. **The kernel says no.** A hand-built seccomp filter makes `socket()`
    calls for internet, packet, and netlink families fail at the kernel
    level, and blocks the syscalls that could dismantle the sandbox
