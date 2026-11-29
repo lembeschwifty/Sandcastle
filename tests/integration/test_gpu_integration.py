@@ -75,7 +75,13 @@ class ProbesGpuWarnTests(unittest.TestCase):
             rc = probes.run_all()
         self.assertEqual(rc, 0)
         self.assertIn("WARN  gpu-amd", buf.getvalue())
-        self.assertIn("1 warning(s)", buf.getvalue())
+        # self-consistent count: the summary must match the WARN lines,
+        # whatever the host (hosts without user-notify or with a GPU warn
+        # differently; a hardcoded count breaks on them)
+        warn_lines = [ln for ln in buf.getvalue().splitlines()
+                      if ln.startswith("WARN  ")]
+        expected = f"({len(warn_lines)} warning(s))"
+        self.assertIn(expected, buf.getvalue())
 
     def test_probe_body_direct(self):
         from sandcastle import probes

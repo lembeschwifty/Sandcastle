@@ -27,6 +27,7 @@ PROBES = (
     "seccomp",
     "rlimit",
     "gpu-amd",
+    "user-notif",
 )
 
 
@@ -190,6 +191,45 @@ def _probe_body(name: str) -> str:
             if (soft, hard) == (64, 64):
                 return "OK rlimits applied (RLIMIT_NOFILE=64)"
             return "FAIL rlimit did not stick"
+
+        if name == "user-notif":
+            import select as _select
+
+            from . import notify as _notify
+            try:
+                fd = seccomp.apply_notif(seccomp.build_filter(user_notif=True))
+            except OSError as exc:
+                return (f"WARN seccomp user-notification unavailable here "
+                        f"(errno {exc.errno}: kernel < 5.0 or this host's "
+                        f"own sandbox blocks seccomp(2)); native "
+                        f"attribution cannot be used, specs with "
+                        f"attribution.native fail fast with a clear error")
+            r, w = os.pipe()
+            pid = os.fork()
+            if pid == 0:
+                os.close(r)
+                try:
+                    socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                    os.write(w, b"ALLOWED")
+                except OSError as exc:
+                    os.write(w, str(exc.errno).encode())
+                os.close(w)
+                os._exit(0)
+            os.close(w)
+            ready, _, _ = _select.select([fd], [], [], 10)
+            if not ready:
+                return "FAIL no USER_NOTIF notification arrived"
+            req = _notify._recv(fd)
+            family = int(req.data.args[0]) & 0xFFFFFFFF
+            _notify._deny(fd, int(req.id))
+            verdict = os.read(r, 64).decode()
+            os.close(r)
+            os.waitpid(pid, 0)
+            os.close(fd)
+            if family == seccomp.AF_INET and verdict == "1":
+                return ("OK seccomp user-notification: native attempts are "
+                        "attributed and denied with EPERM")
+            return (f"FAIL unexpected result family={family} verdict={verdict}")
 
         if name == "gpu-amd":
             from . import gpu

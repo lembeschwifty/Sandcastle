@@ -115,6 +115,15 @@ class Spec:
         return amd.get("profile", "compute")
 
     @property
+    def attribution_native(self) -> bool:
+        """Opt-in native-code attribution via seccomp user-notify (ADR-011).
+
+        GPU-style: default off; enabling it changes the supervision model
+        (the workload runs as a supervised child instead of exec-as-pid-1).
+        """
+        return bool(self.raw.get("attribution", {}).get("native", False))
+
+    @property
     def cache_dir(self) -> str:
         return os.path.join(self.workdir, ".sandcastle", "cache")
 
@@ -129,7 +138,7 @@ class Spec:
             raise SpecError("spec must be a JSON object")
         allowed = {
             "version", "workdir", "network", "filesystem", "limits",
-            "env", "offline", "gpu",
+            "env", "offline", "gpu", "attribution",
         }
         unknown = set(self.raw) - allowed
         if unknown:
@@ -241,3 +250,14 @@ class Spec:
                 "gpu.amd must be true, false, or an object with an "
                 "optional 'profile' key")
 
+        # -- Native attribution (ADR-011): opt-in, strict, default off --
+        attribution = self.raw.get("attribution", {})
+        if not isinstance(attribution, dict):
+            raise SpecError("attribution must be an object")
+        unknown_attr = set(attribution) - {"native"}
+        if unknown_attr:
+            raise SpecError(
+                f"unknown attribution key(s): {', '.join(sorted(unknown_attr))}")
+        native = attribution.get("native")
+        if native is not None and not isinstance(native, bool):
+            raise SpecError("attribution.native must be a boolean")

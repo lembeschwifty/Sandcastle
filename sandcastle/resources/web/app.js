@@ -194,6 +194,9 @@ async function loadSpec() {
           '<option value="full"' + (amdProfile(spec) === "full" ? " selected" : "") +
           '>full — adds graphics (/dev/dri/card*)</option>' +
         '</select><div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when no AMD GPU is present.</div></div>' +
+        '<div class="field"><label><input type="checkbox" id="f-attr-native" style="width:auto;margin-right:6px"' +
+        (spec && spec.attribution && spec.attribution.native ? " checked" : "") + '>Native-code attribution — opt-in (ADR-011)</label>' +
+        '<div class="small">Default off. Blocked socket() calls are attributed to the exact native executable (seccomp user-notify, deny-only) before being denied with EPERM. Requires kernel &ge; 5.0; the user-notif probe checks this host.</div></div>' +
         '<div class="field"><label>Limits</label><div class="row">' +
           [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
            ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>
@@ -213,6 +216,7 @@ async function loadSpec() {
     workdir: view.querySelector("#f-workdir"), mode: view.querySelector("#f-mode"),
     strict: view.querySelector("#f-strict"), mounts: view.querySelector("#f-mounts"),
     gpuAmd: view.querySelector("#f-gpu-amd"), gpuProfile: view.querySelector("#f-gpu-profile"),
+    attrNative: view.querySelector("#f-attr-native"),
     limits: {}, result: view.querySelector("#spec-result"),
     preview: view.querySelector("#spec-preview"), note: view.querySelector("#mode-note"),
   };
@@ -240,6 +244,9 @@ async function loadSpec() {
     };
     if (fields.gpuAmd.checked) {
       next.gpu = { amd: { profile: fields.gpuProfile.value } };
+    }
+    if (fields.attrNative.checked) {
+      next.attribution = { native: true };
     }
     return next;
   }

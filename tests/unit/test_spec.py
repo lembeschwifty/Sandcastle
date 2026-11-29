@@ -116,5 +116,41 @@ class SpecValidationTests(unittest.TestCase):
             Spec.load(path)
 
 
+class AttributionValidationTests(unittest.TestCase):
+    """ADR-011: attribution is opt-in, strict, default off."""
+
+    def setUp(self):
+        self.workdir = make_workdir()
+
+    def test_default_off(self):
+        spec = Spec.load(os.path.join(self.workdir, "sandcastle.json"))
+        self.assertFalse(spec.attribution_native)
+
+    def test_native_true_is_accepted(self):
+        spec = load_with(self.workdir, lambda raw: raw.update(
+            {"attribution": {"native": True}}))
+        self.assertTrue(spec.attribution_native)
+
+    def test_native_false_is_accepted(self):
+        spec = load_with(self.workdir, lambda raw: raw.update(
+            {"attribution": {"native": False}}))
+        self.assertFalse(spec.attribution_native)
+
+    def test_unknown_key_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw.update(
+                {"attribution": {"native": True, "cgroups": True}}))
+
+    def test_non_bool_native_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw.update(
+                {"attribution": {"native": "yes"}}))
+
+    def test_non_object_attribution_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir,
+                      lambda raw: raw.update({"attribution": True}))
+
+
 if __name__ == "__main__":
     unittest.main()

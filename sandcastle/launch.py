@@ -15,7 +15,9 @@ Sequence (each step is a lockdown layer; failure is fatal, never silent):
  12. apply rlimits from the spec
  13. rebuild the environment from scratch (host secrets never enter)
  14. apply the seccomp filter (irreversible; done last so setup can mount)
- 15. exec the workload as pid 1 of the namespace
+ 15. exec the workload as pid 1 — or, with attribution.native (ADR-011),
+     fork the workload as a supervised child and run the user-notify
+     supervisor as pid 1 instead (deny-only, fail-closed, keep-alive)
 """
 from __future__ import annotations
 
@@ -28,7 +30,7 @@ import stat
 import struct
 import sys
 
-from . import gpu, mounts, seccomp
+from . import gpu, mounts, notify, seccomp
 from .spec import Spec
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -301,21 +303,50 @@ def main(argv) -> int:
     #     In "loopback" mode AF_INET/AF_INET6 stay allowed (the namespace
     #     physically has only lo, so traffic cannot leave); the shim still
     #     blocks and reports non-loopback attempts for Python workloads.
+    #     With attribution.native (ADR-011) the blocked families return
+    #     USER_NOTIF instead of EPERM; the driver has already verified the
+    #     host supports seccomp(2) NEW_LISTENER (fail fast, never degrade).
     if spec.network_mode == "loopback":
         families = (seccomp.AF_PACKET, seccomp.AF_NETLINK)
     else:
         families = seccomp.DEFAULT_BLOCKED_FAMILIES
-    seccomp.apply(seccomp.build_filter(blocked_families=families))
+    if spec.attribution_native:
+        try:
+            notif_fd = seccomp.apply_notif(
+                seccomp.build_filter(blocked_families=families,
+                                     user_notif=True))
+        except OSError as exc:
+            # Kernel refuses user-notify here (or the host sandbox blocks
+            # seccomp(2)). Lockdown is not weakened: die loudly instead.
+            _die(f"seccomp user-notification unavailable: {exc}; "
+                 "run 'sandcastle probes' (user-notif) to check this host",
+                 2)
+    else:
+        seccomp.apply(seccomp.build_filter(blocked_families=families))
 
-    # 15. exec the workload
+    # 15. run the workload: exec as pid 1 (default), or as a supervised
+    #     child with the deny-only user-notify supervisor as pid 1.
     os.umask(0o022)
     os.chdir(WORK)
     try:
         exe = _resolve(cmd[0], env)
-        os.execve(exe, cmd, env)
-    except (FileNotFoundError, OSError) as exc:
+    except OSError as exc:
         _die(f"cannot run {cmd[0]!r}: {exc}", 127)
-    return 127  # unreachable
+    if not spec.attribution_native:
+        try:
+            os.execve(exe, cmd, env)
+        except OSError as exc:
+            _die(f"cannot run {cmd[0]!r}: {exc}", 127)
+        return 127  # unreachable
+
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.execve(exe, cmd, env)
+        except OSError:
+            os._exit(127)  # exec failed; the supervisor forwards this
+    code = notify.run(notif_fd, pid, REPORT_INSIDE)
+    os._exit(code)
 
 
 if __name__ == "__main__":

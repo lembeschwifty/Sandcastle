@@ -171,11 +171,77 @@ as a v0.2.1 item (parent-side gid_map writer), not silently.
 WARN-capable probes, no `/sys` in v0.2. Status: accepted (owner
 prototype review, Nov 2026).
 
+## ADR-011: Native attribution via seccomp USER_NOTIF is deny-only, fail-closed, and keep-alive
+
+**Context.** Since v0.1, the seccomp layer blocks `socket()` calls from
+ANY code, but only Python attempts were attributed (the sitecustomize
+tripwire). Native binaries were blocked-but-anonymous in the report.
+The kernel's seccomp user-notification facility (`SECCOMP_RET_USER_NOTIF`,
+kernel >= 5.0) allows the kernel to suspend a matching syscall and hand
+it to a listener fd, which can inspect the caller and decide the
+verdict. The canonical danger of this facility is TOCTOU: a supervisor
+that CONTINUEs syscalls after inspection races the target (the classic
+FD-passing attacks). The second danger is supervisor death: a naive
+listener that crashes can leave workloads unsupervised.
+
+**Design.** Spec key `"attribution": {"native": true}` — opt-in, default
+off, strict validation (GPU-style enablement). When enabled:
+
+1. The seccomp filter's blocked-socket paths return
+   `SECCOMP_RET_USER_NOTIF` instead of EPERM. The filter is installed
+   with `seccomp(2)` + `SECCOMP_FILTER_FLAG_NEW_LISTENER` (a raw
+   syscall: glibc has no wrapper), which returns the listener fd.
+2. Stage-2 stays as pid 1 and forks the workload as a supervised child
+   (the default exec-as-pid-1 path is unchanged when attribution is
+   off). The supervisor (`sandcastle/notify.py`) polls the listener.
+3. Per notification, the supervisor resolves the caller pid (the kernel
+   notification carries none: `struct seccomp_notif` has no pid field —
+   attribution matches the suspended syscall number + instruction
+   pointer against `/proc/<pid>/syscall`, falling back to the workload
+   pid), reads `/proc/<pid>/exe` and cmdline, appends a jsonl report
+   entry in the sitecustomize schema (`kind: "socket-create"`, origin
+   suffixed `(native)`), and responds with EPERM.
+
+**Invariants.**
+
+- DENY-ONLY: the supervisor never CONTINUEs a call; there is no
+  response form in the code that can permit anything. TOCTOU is
+  eliminated by construction, not by vigilance.
+- FAIL-CLOSED: any supervisor fault (listener fd invalid, poll error,
+  RECV/SEND ioctl error) SIGKILLs the workload, records a
+  `supervisor-fault` entry, and exits 125. Never a silent degrade.
+- KEEP-ALIVE (owner requirement: no domino effect from supervisor
+  crashes): the loop polls on a 200 ms timeout and re-checks the
+  listener fd (F_GETFD) every cycle, so a closed or revoked fd cannot
+  silently stop attribution.
+- LISTENER-DEATH SEMANTICS: if the supervisor process itself dies, the
+  kernel fails pending and future notifications with ENOSYS: attempts
+  are still blocked (attribution lost, lockdown never lost).
+- HOST FAIL-FAST: the driver verifies real capability before launch
+  with a fork-based check (`notify.capable()` actually attempts
+  `seccomp(2)` NEW_LISTENER in a throwaway child), because containerized
+  hosts can mask the syscall even with kernel 5.0+ (observed: build
+  hosts returning EINVAL/EOPNOTSUPP for seccomp(2)). The `probes`
+  command gains `user-notif` (PASS/WARN, never fails the run).
+
+**Tradeoffs.** With attribution on, the workload is no longer pid 1:
+signals and zombie reaping flow through the supervisor (it forwards
+SIGTERM/SIGINT and exit codes). The ioctl numbers and struct layouts
+are fixed by `include/uapi/linux/seccomp.h` and asserted by unit tests
+(`0xc0502100` / `0xc0182101` / `0x80082102`; structs 80/24 bytes; the
+notif struct deliberately has no pid field — an extra field shifts the
+size and every ioctl fails with EINVAL).
+
+**Decision:** opt-in spec key, deny-only supervisor with keep-alive and
+fail-closed semantics, fork-based host capability check, WARN-capable
+probe. Status: accepted (owner prototype review with the keep-alive
+amendment, Nov 2026).
+
 ## Known limitations (honest, by standing order)
 
 - Shared kernel: containment, not 0-day defense.
-- Non-Python socket() attempts are blocked but unattributed until seccomp
-  USER_NOTIF (v2).
+- Native attribution requires a seccomp(2)-capable host; elsewhere the
+  default (Python-level tripwire) applies and attribution specs fail fast.
 - macOS/Windows drivers deferred to v2 with hardware testing.
 - The UI prototype (SandCastle Console) is a React design artifact; a
   zero-dependency local web dashboard is the planned in-repo form.

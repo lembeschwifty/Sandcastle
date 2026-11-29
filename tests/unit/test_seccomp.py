@@ -70,6 +70,39 @@ class SeccompBuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             seccomp.apply(b"")
 
+    def test_user_notif_filter_encodes_user_notif_for_socket_families(self):
+        # ADR-011: with user_notif=True the blocked families must return
+        # SECCOMP_RET_USER_NOTIF (suspend + notify), not EPERM directly
+        prog = seccomp.build_filter(user_notif=True)
+        codes = ret_codes(prog)
+        self.assertIn(seccomp.SECCOMP_RET_USER_NOTIF, codes)
+        # the rest of the policy is unchanged
+        self.assertIn(seccomp.SECCOMP_RET_ALLOW, codes)
+        self.assertIn(seccomp.SECCOMP_RET_KILL_PROCESS, codes)
+        self.assertIn(seccomp.SECCOMP_RET_ERRNO | seccomp.ENOSYS, codes)
+
+    def test_user_notif_replaces_the_family_eperm_ret(self):
+        # the socket-family path uses USER_NOTIF instead of EPERM; the
+        # EPERM ret remains for the denied-syscall path
+        both = ret_codes(seccomp.build_filter())
+        notif = ret_codes(seccomp.build_filter(user_notif=True))
+        self.assertIn(seccomp.SECCOMP_RET_ERRNO | seccomp.EPERM, both)
+        self.assertIn(seccomp.SECCOMP_RET_ERRNO | seccomp.EPERM, notif)
+        self.assertNotIn(seccomp.SECCOMP_RET_USER_NOTIF, both)
+
+    def test_default_filter_unchanged_without_user_notif(self):
+        # byte-exact: default builds must not change with the new feature
+        self.assertEqual(seccomp.build_filter(),
+                         seccomp.build_filter(user_notif=False))
+
+    def test_sys_seccomp_number_is_canonical(self):
+        # x86_64 syscall 317 = seccomp (syscall_64.tbl)
+        self.assertEqual(seccomp.SYS["seccomp"], 317)
+
+    def test_new_listener_flag_value(self):
+        # include/uapi/linux/seccomp.h: SECCOMP_FILTER_FLAG_NEW_LISTENER
+        self.assertEqual(seccomp.SECCOMP_FILTER_FLAG_NEW_LISTENER, 0x8)
+
 
 if __name__ == "__main__":
     unittest.main()

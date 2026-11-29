@@ -15,7 +15,7 @@ import tempfile
 import os
 
 from ..spec import Spec
-from .. import gpu
+from .. import gpu, notify
 
 NS_FLAGS = (
     "--user", "--map-root-user",
@@ -77,6 +77,19 @@ class LinuxDriver:
         ok, why = self.available()
         if not ok:
             raise DriverError(f"linux driver unavailable: {why}")
+
+        # Native attribution (ADR-011): fail fast, host-side, with an
+        # actionable message when this host cannot install USER_NOTIF
+        # filters (kernel < 5.0 or the host's own sandbox blocks
+        # seccomp(2)). Never silently weaken the attribution promise.
+        if spec.attribution_native and not notify.capable():
+            raise DriverError(
+                "attribution.native requires seccomp user-notification, "
+                "which this host does not allow (the host sandbox blocks "
+                "the seccomp(2) syscall or the kernel is < 5.0). Run "
+                "'python3 -m sandcastle.cli probes' and check the "
+                "user-notif probe; without it, the sitecustomize tripwire "
+                "still attributes Python-level attempts")
 
         import json
         # The run-spec is written into workdir/.sandcastle/, so relative

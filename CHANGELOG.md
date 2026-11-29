@@ -4,6 +4,35 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [0.2.1] - 2026-11-29
+
+### Added
+- Native-code attribution via seccomp user-notification (ADR-011),
+  opt-in per spec, default off: `"attribution": {"native": true}`.
+  When enabled, blocked `socket()` calls from ANY code (native binaries
+  included, not just Python) suspend in the kernel, the in-sandbox
+  supervisor attributes the attempt to the exact executable
+  (`/proc/<pid>/exe` + argv) and writes the same-schema jsonl report
+  entry (`kind: "socket-create"`, origin suffixed `(native)`), then the
+  call is denied with EPERM. Deny-only: the supervisor never CONTINUEs a
+  syscall, so the seccomp TOCTOU race cannot occur. The supervisor runs
+  as pid 1 (workload as a supervised child) with a keep-alive loop
+  (200 ms poll, listener-fd health check each cycle, owner requirement:
+  no domino effect on supervisor faults) and fail-closed semantics:
+  any fault kills the workload and exits 125. If the supervisor itself
+  dies the kernel fails pending notifications with ENOSYS: attribution
+  is lost, lockdown never is. Host-side fail-fast: the driver verifies
+  real seccomp(2) NEW_LISTENER capability before launch (fork-based
+  check, not a version guess) and exits with an actionable `DriverError`
+  otherwise. The `probes` command gains a `user-notif` probe (PASS/WARN,
+  never fails the run). Console spec editor gains the attribution
+  toggle. The in-sandbox supervisor also reaps orphaned grandchildren
+  (waitpid drain loop), so reparented workload children cannot
+  accumulate as zombies. Tests: 46 new (164 total); the live
+  attributed-run tests skip
+  honestly with a stated reason on hosts whose sandbox blocks seccomp(2)
+  (observed: this build host; expected PASS on GitHub Actions runners).
+
 ## [0.2.0] - 2026-11-28
 
 ### Added

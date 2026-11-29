@@ -64,7 +64,7 @@ so tampering is detectable.
 
 | Command | What it does |
 |---|---|
-| `probes` | check the host can run sandboxes (12 checks) |
+| `probes` | check the host can run sandboxes (13 checks) |
 | `init` | write a starter `sandcastle.json` |
 | `run -- <cmd>` | run a command inside the sandbox |
 | `shell` | open an interactive shell inside the sandbox |
@@ -100,6 +100,7 @@ Runs are configured by a `sandcastle.json` file. The keys you'll use:
 - `limits`, `env` — resource limits and environment variables
 - `offline` — offline pip/npm flags
 - `gpu` — opt-in AMD GPU access (see below)
+- `attribution` — opt-in native-code network attribution (see below)
 
 Unknown keys are rejected on purpose, so typos fail loudly instead of
 being silently ignored.
@@ -125,6 +126,18 @@ present, and a GPU spec on a host without one fails fast with a clear
 message (exit 2). There is no `/sys` bind in v0.2; if real hardware
 shows it's needed, it will be added deliberately.
 
+## Native-code attribution (opt-in)
+
+Add `"attribution": { "native": true }` to a spec. Blocked `socket()`
+attempts from any code, including native binaries, are then attributed
+to the exact executable and denied with EPERM (seccomp `USER_NOTIF`,
+deny-only). The report entry names the file and argv, with the origin
+suffixed `(native)`. Attribution is opt-in and adds a supervisor process
+(as pid 1) inside the sandbox; the default spec behavior is unchanged.
+Hosts whose kernel or outer sandbox blocks `seccomp(2)` report this via
+the `user-notif` probe (WARN) and attribution specs fail fast with an
+actionable error, so nothing silently degrades.
+
 ## What SandCastle does not protect against
 
 Being honest about limits is part of the design:
@@ -132,9 +145,11 @@ Being honest about limits is part of the design:
 - **It shares the host kernel.** Containment is against accidental and
   opportunistic access, not kernel 0-days. For hostile code at scale,
   the planned next step is a VM boundary (Firecracker or gVisor).
-- **Native code isn't attributed (yet).** A compiled binary calling
-  `socket()` directly is still blocked by seccomp, but the report can't
-  name the file yet; seccomp `USER_NOTIF` attribution is on the roadmap.
+- **Native attribution needs host support.** Without the opt-in
+  `attribution` key, native binaries are blocked but not named. With it
+  on, attribution requires a host that allows `seccomp(2)` with
+  `USER_NOTIF`; `probes` reports `user-notif` as WARN otherwise, and
+  lockdown itself never depends on the supervisor.
 - **The /dev fallback.** On hosts where unprivileged `mknod` is
   blocked, `/dev` falls back to a read-only bind of the host's `/dev`,
   which leaves data-only channels like `/dev/log` reachable. `probes`

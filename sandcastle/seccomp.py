@@ -70,6 +70,7 @@ SYS = {
     "fspick": 433,
     "clone3": 435,
     "mount_setattr": 442,
+    "seccomp": 317,
 }
 
 AF_INET = 2
@@ -97,9 +98,14 @@ ENOSYS = 38
 SECCOMP_RET_ALLOW = 0x7FFF0000
 SECCOMP_RET_ERRNO = 0x00050000
 SECCOMP_RET_KILL_PROCESS = 0x80000000
+# USER_NOTIF (kernel >= 5.0): suspend the syscall and notify a listener fd.
+# Used ONLY for deny-with-attribution; the supervisor never CONTINUEs.
+SECCOMP_RET_USER_NOTIF = 0x7FC00000
 PR_SET_NO_NEW_PRIVS = 38
 PR_SET_SECCOMP = 22
 SECCOMP_MODE_FILTER = 2
+SECCOMP_SET_MODE_FILTER = 2  # seccomp(2) operation: install a filter
+SECCOMP_FILTER_FLAG_NEW_LISTENER = 0x8  # return a listener fd
 
 # BPF instruction encoding
 BPF_LD = 0x00
@@ -188,10 +194,17 @@ def default_denied() -> tuple:
 def build_filter(
     blocked_families: tuple = DEFAULT_BLOCKED_FAMILIES,
     denied: tuple = (),
+    user_notif: bool = False,
 ) -> bytes:
     """Build the seccomp-BPF program (bytes) for the lockdown policy.
 
     ``denied`` defaults to :func:`default_denied` when empty.
+
+    With ``user_notif=True``, the blocked socket families return
+    SECCOMP_RET_USER_NOTIF instead of EPERM, so the in-sandbox supervisor
+    can attribute the attempt (origin exe + argv) before denying it
+    (ADR-011). The verdict is always deny (EPERM); the supervisor never
+    CONTINUEs a call, so TOCTOU is impossible.
     """
     if platform.machine() not in ("x86_64", "amd64"):
         raise UnsupportedArch(
@@ -217,7 +230,7 @@ def build_filter(
     a.label("sock")
     a.ld_abs(OFF_ARG0)
     for fam in blocked_families:
-        a.jeq(fam, jt_l="eperm", jf=0)
+        a.jeq(fam, jt_l="usernotif" if user_notif else "eperm", jf=0)
     a.ret(SECCOMP_RET_ALLOW)
 
     # clone(flags, ...) namespace-flag check
@@ -228,6 +241,11 @@ def build_filter(
 
     a.label("eperm")
     a.ret(SECCOMP_RET_ERRNO | EPERM)
+    if user_notif:
+        # emitted only when reachable: the default program stays
+        # byte-identical to the pre-attribution build
+        a.label("usernotif")
+        a.ret(SECCOMP_RET_USER_NOTIF)
     a.label("enosys")
     a.ret(SECCOMP_RET_ERRNO | ENOSYS)
     a.label("kill")
@@ -266,3 +284,35 @@ def apply(prog_bytes: bytes) -> None:
     sfp = _SockFprog(len(prog_bytes) // 8, ctypes.cast(buf, ctypes.c_void_p))
     if _libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(sfp), 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "PR_SET_SECCOMP failed")
+
+
+_libc.syscall.restype = ctypes.c_long
+
+
+def apply_notif(prog_bytes: bytes) -> int:
+    """Install a USER_NOTIF filter via seccomp(2); return the notif fd.
+
+    USER_NOTIF filters cannot be installed through prctl(2); the seccomp(2)
+    syscall is required. glibc has no seccomp() wrapper, so this calls the
+    raw syscall (x86_64 nr 317). Raises OSError (ENOSYS/EINVAL) on kernels
+    without user-notification support (< 5.0) or hosts whose own sandbox
+    blocks seccomp(2), so callers can fail fast with a clear message
+    instead of silently weakening attribution.
+    """
+    if len(prog_bytes) % 8 != 0 or not prog_bytes:
+        raise ValueError("seccomp program must be a non-empty multiple of 8 bytes")
+    set_no_new_privs()
+    buf = ctypes.create_string_buffer(prog_bytes, len(prog_bytes))
+    sfp = _SockFprog(len(prog_bytes) // 8, ctypes.cast(buf, ctypes.c_void_p))
+    rc = _libc.syscall(
+        ctypes.c_long(SYS["seccomp"]),
+        ctypes.c_long(SECCOMP_SET_MODE_FILTER),
+        ctypes.c_long(SECCOMP_FILTER_FLAG_NEW_LISTENER),
+        ctypes.c_void_p(ctypes.addressof(sfp)),
+    )
+    if rc < 0:
+        raise OSError(
+            ctypes.get_errno(),
+            "seccomp(SECCOMP_SET_MODE_FILTER, NEW_LISTENER) failed",
+        )
+    return int(rc)
