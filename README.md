@@ -160,4 +160,4 @@ and `docs/scrutiny-protocol.md` for the dependency-gate protocol.
 
 ---
 
-Built by the League of Robots (Nov 2026). MIT license.
+MIT license — see [LICENSE](LICENSE).
