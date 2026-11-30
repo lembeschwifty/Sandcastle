@@ -163,9 +163,11 @@ fallback path only; the mknod strategy works with any util-linux.
 
 Known limitation (honest): multi-group hosts (e.g. distros where
 `card*` is group `video` while `kfd`/`renderD*` are group `render`) are
-covered by the mknod strategy, but the bind strategy maps exactly one
-group — if hardware testing shows a real distro needs two, that ships
-as a v0.2.1 item (parent-side gid_map writer), not silently.
+covered by the mknod strategy, but the bind strategy can map only one
+group per run — since v0.3.0 (ADR-012 generalization) such requests
+fail fast with a clear error instead of silently mapping one group; a
+parent-side gid_map writer remains the deliberate fix if hardware
+testing shows a real distro needs two.
 
 **Decision:** opt-in per-spec GPU key, mknod-then-bind strategies,
 WARN-capable probes, no `/sys` in v0.2. Status: accepted (owner
@@ -236,6 +238,51 @@ size and every ioctl fails with EINVAL).
 fail-closed semantics, fork-based host capability check, WARN-capable
 probe. Status: accepted (owner prototype review with the keep-alive
 amendment, Nov 2026).
+
+## ADR-012: NVIDIA GPU passthrough mirrors the AMD design (ADR-010)
+
+**Context.** ADR-010 shipped AMD GPU passthrough. The mission owner
+asked for NVIDIA as well before hardware verification, with the same
+security posture: opt-in per spec, default off, strict validation,
+WARN-capable probe, and the accepted driver-mediated DMA tradeoff
+(owner sign-off: "same condition as AMD"; GPU on = trusted code only).
+
+**Options.** (1) A separate nvidia module and spec namespace; (2)
+generalize the existing gpu module and `gpu` spec key to a vendor
+axis. Option 2 was chosen: the passthrough mechanics (mknod vs bind,
+device planning, spec-scoped opt-in) are vendor-independent, so one
+code path with per-vendor device sets avoids a parallel implementation
+that would drift.
+
+**Decision.** The `gpu` spec key now accepts `amd` and/or `nvidia`,
+each `true`/`false`/`{"profile": "compute"|"full"}` (unknown vendors
+still rejected). NVIDIA profiles: `compute` = `/dev/nvidiactl` +
+every `/dev/nvidia[0-9]*` + `/dev/nvidia-uvm` (plus `nvidia-uvm-tools`
+when present); `full` adds `/dev/nvidia-modeset`. Enumeration is
+fail-fast and actionable: a missing `nvidia-uvm` (the module loads on
+first CUDA use) tells the user to run a CUDA workload once or
+`nvidia-modprobe -u -c=0` rather than failing deep inside libcuda.
+Unlike AMD's stable DRM majors, NVIDIA majors are assigned dynamically
+at module load; both exposure strategies read major/minor from the host
+nodes at run time, so dynamic majors are handled by construction.
+
+Strategy selection is generalized: after mknod, the bind strategy now
+maps a group only for nodes that are not world-open (NVIDIA ships 0666
+root:root, so no `--map-group` is needed there), fails fast when the
+requested devices span more than one distinct restricted group (unshare
+maps one group per run; run one vendor at a time on such hosts, or use
+the mknod strategy), and keeps the same user-in-group precheck
+otherwise. Non-GPU specs keep byte-identical flags, mounts, and
+seccomp. The `probes` command gains `gpu-nvidia` (14th probe, WARN when
+absent, never fails the run); the console spec editor gains a second
+GPU toggle + profile select. No `/sys` bind (same deliberate omission
+as ADR-010; iterate if real hardware proves it necessary).
+
+**Consequences.** The DMA relaxation on GPU runs now applies per vendor
+with identical guidance. The multi-vendor bind limitation is documented
+and fails fast rather than silently dropping devices. GPU-present
+behavior still awaits hardware verification on the owner's machines
+(honest limitation: the build host has no NVIDIA GPU either).
 
 ## Known limitations (honest, by standing order)
 

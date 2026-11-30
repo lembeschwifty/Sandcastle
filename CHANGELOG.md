@@ -4,6 +4,38 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [0.3.0] - 2026-11-29
+
+### Added
+- NVIDIA GPU passthrough (ADR-012), mirroring the AMD design (ADR-010):
+  the `gpu` spec key now accepts `amd` and/or `nvidia`, each `true`,
+  `false`, or an object with an optional `profile` (`"compute"` default,
+  `"full"` for graphics). NVIDIA `compute` exposes `/dev/nvidiactl`,
+  every `/dev/nvidia[0-9]*`, and `/dev/nvidia-uvm` (plus
+  `nvidia-uvm-tools` when present); `full` adds `/dev/nvidia-modeset`.
+  NVIDIA's device majors are assigned dynamically at module load; both
+  exposure strategies (mknod on tmpfs /dev, else host bind) read
+  major/minor from the host nodes at run time, so dynamic majors are
+  handled by construction. A missing `/dev/nvidia-uvm` fails fast with
+  the host-side fix (the module loads on first CUDA use; run a CUDA
+  workload once or `nvidia-modprobe -u -c=0`) instead of failing deep
+  inside libcuda. The DMA tradeoff and guidance are identical to AMD
+  (owner sign-off: same condition; GPU on means trusted code only).
+- `probes` gains a `gpu-nvidia` probe (14 total; WARN when no NVIDIA GPU
+  is present, never fails the run).
+- The bind strategy now maps a device group only when the nodes are not
+  world-open (NVIDIA ships 0666 root:root, so no `--map-group` there),
+  and fails fast with a clear message when the requested devices span
+  more than one distinct restricted group (unshare maps one group per
+  run; run one vendor at a time on such hosts, or use the mknod
+  strategy). Non-GPU specs are byte-identical to before.
+- Console: the spec editor gains a second GPU toggle + profile select
+  (NVIDIA, ADR-012); the GPU card lists every enabled vendor.
+
+### Fixed
+- `sandcastle.__version__` was still `0.2.0` after the 0.2.1 release;
+  it now tracks the release version (0.3.0).
+
 ## [0.2.1] - 2026-11-29
 
 ### Added

@@ -74,10 +74,10 @@ document.querySelectorAll("#nav button").forEach((btn) => {
 });
 
 /* ---- overview ------------------------------------------------------------ */
-function amdProfile(spec) {
-  const amd = spec && spec.gpu && spec.gpu.amd;
-  if (amd === true) return "compute";
-  if (amd && typeof amd === "object") return amd.profile || "compute";
+function vendorProfile(spec, vendor) {
+  const v = spec && spec.gpu && spec.gpu[vendor];
+  if (v === true) return "compute";
+  if (v && typeof v === "object") return v.profile || "compute";
   return null;
 }
 
@@ -94,7 +94,8 @@ async function loadOverview() {
   const degraded = probes.filter((p) => p.status === "DEGRADED").length;
   const warns = probes.filter((p) => p.status === "WARN").length;
   const strict = d.network && d.network.strict;
-  const gpu = amdProfile(d.spec);
+  const gpuOn = ["amd", "nvidia"].filter((v) => vendorProfile(d.spec, v))
+    .map((v) => v.toUpperCase() + " · " + vendorProfile(d.spec, v));
 
   let probeRows = "";
   if (probesState.status === "running") {
@@ -127,10 +128,10 @@ async function loadOverview() {
         (probesState.status === "running" ? "…" : passes + "/" + probes.length + " pass") +
         '</div><div class="note">' + advisory + "</div></div>" +
       '<div class="card"><h2>GPU</h2><div class="big">' +
-        (gpu ? '<span class="emerald">AMD</span> · ' + esc(gpu) : "off") +
-        '</div><div class="note">' + (gpu
-          ? "opt-in per spec; network lockdown intact (ADR-010)"
-          : "opt-in per spec (AMD compute/graphics)") + "</div></div>" +
+        (gpuOn.length ? '<span class="emerald">' + esc(gpuOn.join(" + ")) + '</span>' : "off") +
+        '</div><div class="note">' + (gpuOn.length
+          ? "opt-in per spec; network lockdown intact (ADR-010/012)"
+          : "opt-in per spec (AMD/NVIDIA compute/graphics)") + "</div></div>" +
       '<div class="card"><h2>Session runs</h2><div class="big">' + runs.length + "</div>" +
         '<div class="note">this console session</div></div>' +
     "</div>" +
@@ -186,14 +187,22 @@ async function loadSpec() {
         '</select><div class="small" id="mode-note"></div></div>' +
         '<div class="field"><label><input type="checkbox" id="f-strict" style="width:auto;margin-right:6px"' +
         (net.strict ? " checked" : "") + '>Strict mode — any blocked attempt fails the run (exit 78)</label></div>' +
-        '<div class="field"><label><input type="checkbox" id="f-gpu-amd" style="width:auto;margin-right:6px"' +
-        (amdProfile(spec) ? " checked" : "") + '>AMD GPU passthrough — opt-in (ADR-010)</label>' +
-        '<select id="f-gpu-profile" style="margin-top:6px">' +
-          '<option value="compute"' + (amdProfile(spec) !== "full" ? " selected" : "") +
-          '>compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)</option>' +
-          '<option value="full"' + (amdProfile(spec) === "full" ? " selected" : "") +
-          '>full — adds graphics (/dev/dri/card*)</option>' +
-        '</select><div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when no AMD GPU is present.</div></div>' +
+        ["amd", "nvidia"].map((v) => {
+          const p = vendorProfile(spec, v) || "compute";
+          const computeDesc = v === "amd"
+            ? "compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)"
+            : "compute — CUDA/OpenCL (/dev/nvidiactl + nvidia[0-9]* + nvidia-uvm)";
+          const fullDesc = v === "amd" ? "/dev/dri/card*" : "/dev/nvidia-modeset";
+          return '<div class="field"><label><input type="checkbox" id="f-gpu-' + v + '" style="width:auto;margin-right:6px"' +
+          (vendorProfile(spec, v) ? " checked" : "") + '>' +
+          (v === "amd" ? "AMD GPU passthrough — opt-in (ADR-010)" : "NVIDIA GPU passthrough — opt-in (ADR-012)") +
+          '</label><select id="f-gpu-' + v + '-profile" style="margin-top:6px">' +
+            '<option value="compute"' + (p !== "full" ? " selected" : "") + '>' + computeDesc + '</option>' +
+            '<option value="full"' + (p === "full" ? " selected" : "") +
+            '>full — adds graphics (' + fullDesc + ')</option>' +
+          '</select></div>';
+        }).join("") +
+        '<div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when a vendor has no GPU present.</div>' +
         '<div class="field"><label><input type="checkbox" id="f-attr-native" style="width:auto;margin-right:6px"' +
         (spec && spec.attribution && spec.attribution.native ? " checked" : "") + '>Native-code attribution — opt-in (ADR-011)</label>' +
         '<div class="small">Default off. Blocked socket() calls are attributed to the exact native executable (seccomp user-notify, deny-only) before being denied with EPERM. Requires kernel &ge; 5.0; the user-notif probe checks this host.</div></div>' +
@@ -215,7 +224,8 @@ async function loadSpec() {
   const fields = {
     workdir: view.querySelector("#f-workdir"), mode: view.querySelector("#f-mode"),
     strict: view.querySelector("#f-strict"), mounts: view.querySelector("#f-mounts"),
-    gpuAmd: view.querySelector("#f-gpu-amd"), gpuProfile: view.querySelector("#f-gpu-profile"),
+    gpuAmd: view.querySelector("#f-gpu-amd"), gpuAmdProfile: view.querySelector("#f-gpu-amd-profile"),
+    gpuNvidia: view.querySelector("#f-gpu-nvidia"), gpuNvidiaProfile: view.querySelector("#f-gpu-nvidia-profile"),
     attrNative: view.querySelector("#f-attr-native"),
     limits: {}, result: view.querySelector("#spec-result"),
     preview: view.querySelector("#spec-preview"), note: view.querySelector("#mode-note"),
@@ -242,8 +252,15 @@ async function loadSpec() {
       filesystem: { mounts: mounts }, limits: lim,
       env: (spec.env || { pass: [], set: {} }), offline: (spec.offline || { pip: true, npm: false }),
     };
+    const gpu = {};
     if (fields.gpuAmd.checked) {
-      next.gpu = { amd: { profile: fields.gpuProfile.value } };
+      gpu.amd = { profile: fields.gpuAmdProfile.value };
+    }
+    if (fields.gpuNvidia.checked) {
+      gpu.nvidia = { profile: fields.gpuNvidiaProfile.value };
+    }
+    if (Object.keys(gpu).length) {
+      next.gpu = gpu;
     }
     if (fields.attrNative.checked) {
       next.attribution = { native: true };

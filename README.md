@@ -64,7 +64,7 @@ so tampering is detectable.
 
 | Command | What it does |
 |---|---|
-| `probes` | check the host can run sandboxes (13 checks) |
+| `probes` | check the host can run sandboxes (14 checks) |
 | `init` | write a starter `sandcastle.json` |
 | `run -- <cmd>` | run a command inside the sandbox |
 | `shell` | open an interactive shell inside the sandbox |
@@ -99,32 +99,47 @@ Runs are configured by a `sandcastle.json` file. The keys you'll use:
   read-write; `..` escapes and reserved targets are rejected
 - `limits`, `env` — resource limits and environment variables
 - `offline` — offline pip/npm flags
-- `gpu` — opt-in AMD GPU access (see below)
+- `gpu` — opt-in AMD and/or NVIDIA GPU access (see below)
 - `attribution` — opt-in native-code network attribution (see below)
 
 Unknown keys are rejected on purpose, so typos fail loudly instead of
 being silently ignored.
 
-## Using an AMD GPU (opt-in, off by default)
+## Using a GPU (opt-in, off by default)
 
-GPU workloads like ROCm or Vulkan need device access, which SandCastle
-grants only when you ask for it:
+GPU workloads like ROCm, CUDA, or Vulkan need device access, which
+SandCastle grants only when you ask for it:
 
 ```json
-"gpu": { "amd": { "profile": "compute" } }
+"gpu": { "nvidia": { "profile": "compute" } }
 ```
+
+AMD (`"amd"`) and NVIDIA (`"nvidia"`) can each be `true`, `false`, or an
+object with a `profile`; both may appear in one spec.
+
+AMD profiles:
 
 - `compute` — `/dev/kfd` plus render nodes, for ROCm/HIP/OpenCL
 - `full` — additionally `/dev/dri/card*`, for Vulkan/OpenGL graphics
-- Omit the key entirely to keep the default: off.
+
+NVIDIA profiles:
+
+- `compute` — `/dev/nvidiactl`, `/dev/nvidia[0-9]*`, and
+  `/dev/nvidia-uvm` (plus `-tools` when present), for CUDA/OpenCL
+- `full` — additionally `/dev/nvidia-modeset`, for graphics
+
+Omit the key entirely to keep the default: off.
 
 One honest tradeoff: the kernel's GPU driver can DMA into host memory,
 so the memory boundary is relaxed on GPU runs. The network and
 filesystem boundaries are not. **GPU on means trusted code only** — run
-unknown samples with the key omitted. `probes` warns if no AMD GPU is
-present, and a GPU spec on a host without one fails fast with a clear
-message (exit 2). There is no `/sys` bind in v0.2; if real hardware
-shows it's needed, it will be added deliberately.
+unknown samples with the key omitted. `probes` warns when a vendor has
+no GPU present, and a GPU spec on a host without that GPU fails fast
+with a clear message (exit 2). There is no `/sys` bind; if real hardware
+shows it's needed, it will be added deliberately. One more honest limit:
+when the host forbids device-mknod, the bind strategy can map only one
+device group per run, so two vendors with different restricted groups
+on such a host fail fast (run one vendor at a time there).
 
 ## Native-code attribution (opt-in)
 

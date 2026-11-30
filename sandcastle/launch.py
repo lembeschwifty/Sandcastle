@@ -251,17 +251,19 @@ def main(argv) -> int:
     _setup_proc(root)
     _setup_tmp(root)
 
-    # 4.5. GPU device passthrough (ADR-010), before the pivot so the host
-    #      device nodes are still reachable as bind sources. The spec is
-    #      the source of truth for the profile; the strategy (mknod vs
-    #      bind) is chosen host-side by the driver and passed through the
-    #      environment. It never reaches the workload: _build_env below
-    #      constructs the workload environment from scratch.
-    gpu_profile = spec.gpu_amd_profile
-    if gpu_profile:
-        devices = gpu.enumerate_devices(gpu_profile)
+    # 4.5. GPU device passthrough (ADR-010 AMD, ADR-012 NVIDIA), before
+    #      the pivot so the host device nodes are still reachable as bind
+    #      sources. The spec is the source of truth for the profiles; the
+    #      strategy (mknod vs bind) is chosen host-side by the driver and
+    #      passed through the environment. It never reaches the workload:
+    #      _build_env below constructs the workload environment from
+    #      scratch.
+    gpu_profiles = spec.gpu_profiles
+    if gpu_profiles:
         strategy = os.environ.get("SANDCASTLE_GPU_STRATEGY", "mknod")
-        _setup_gpu(root, devices, strategy)
+        for vendor, gpu_profile in gpu_profiles.items():
+            devices = gpu.enumerate_devices(vendor, gpu_profile)
+            _setup_gpu(root, devices, strategy)
 
     # 7. workdir (rw) + extra mounts from the spec
     _makedirs(os.path.join(root, "work"))

@@ -30,35 +30,58 @@ class DriverError(RuntimeError):
 def plan_gpu(spec: Spec) -> dict:
     """Validate a GPU request and pick the passthrough strategy.
 
-    Returns {"profile", "strategy", "flags"}: flags is the complete
-    unshare flag list to use for this run. Non-GPU specs keep the exact
-    historical NS_FLAGS (no behavior change). GPU requests are validated
-    host-side before anything is launched, so a missing GPU fails fast
-    with an actionable message instead of a confusing in-sandbox error.
+    Returns {"profiles", "strategy", "flags"}: profiles maps vendor ->
+    profile for every enabled vendor (empty for non-GPU specs); flags is
+    the complete unshare flag list to use for this run. Non-GPU specs
+    keep the exact historical NS_FLAGS (no behavior change). GPU
+    requests are validated host-side before anything is launched, so a
+    missing GPU fails fast with an actionable message instead of a
+    confusing in-sandbox error.
     """
-    profile = spec.gpu_amd_profile
-    if not profile:
-        return {"profile": None, "strategy": None, "flags": list(NS_FLAGS)}
+    profiles = spec.gpu_profiles
+    if not profiles:
+        return {"profiles": {}, "strategy": None, "flags": list(NS_FLAGS)}
 
-    devices = gpu.enumerate_devices(profile)  # fail fast (GpuError)
+    devices: list = []
+    for vendor, profile in profiles.items():
+        devices.extend(gpu.enumerate_devices(vendor, profile))  # fail fast
+
     if gpu.mknod_capable():
         # the sandbox mknods its own 0666 nodes on its tmpfs /dev; the
         # standard root mapping is sufficient
-        return {"profile": profile, "strategy": "mknod", "flags": list(NS_FLAGS)}
+        return {"profiles": profiles, "strategy": "mknod",
+                "flags": list(NS_FLAGS)}
 
-    # mknod unavailable: bind the host nodes, and map the GPU device
-    # group so the sandboxed process can open them (unshare --map-group
-    # maps ns gid 0 -> host device group; the group bits then apply).
-    kfd_gid = devices[0].gid
-    if kfd_gid not in {os.getgid(), *os.getgroups()}:
+    # mknod unavailable: bind the host nodes. World-open nodes (NVIDIA
+    # ships 0666 root:root) need no mapping at all; group-restricted
+    # nodes get the device group mapped (unshare --map-group maps ns
+    # gid 0 -> host device group; the group bits then apply).
+    needed = sorted({node.gid for node in devices
+                     if not gpu.world_open(node)})
+    if not needed:
+        return {"profiles": profiles, "strategy": "bind",
+                "flags": list(NS_FLAGS)}
+    if len(needed) > 1:
+        # unshare maps a single group per run: two distinct restricted
+        # groups cannot both be honored (e.g. amd+nvidia on a host that
+        # forbids mknod). Fail fast, never silently drop a device.
+        gids = ", ".join(str(g) for g in needed)
         raise DriverError(
-            f"gpu.amd: this host does not allow device-mknod inside user "
+            f"gpu: this host does not allow device-mknod inside user "
+            f"namespaces, and the requested devices span {len(needed)} "
+            f"distinct groups (gids {gids}); unshare can map only one "
+            f"group per run. Run one GPU vendor at a time, or use a host "
+            f"that allows device-mknod")
+    gid = needed[0]
+    if gid not in {os.getgid(), *os.getgroups()}:
+        raise DriverError(
+            f"gpu: this host does not allow device-mknod inside user "
             f"namespaces, so the sandbox needs the GPU device group "
-            f"(gid {kfd_gid}) to open the devices; add this user to that "
+            f"(gid {gid}) to open the devices; add this user to that "
             f"group and try again")
     flags = [f for f in NS_FLAGS if f != "--map-root-user"]
-    flags.extend((f"--map-user={os.getuid()}", f"--map-group={kfd_gid}"))
-    return {"profile": profile, "strategy": "bind", "flags": flags}
+    flags.extend((f"--map-user={os.getuid()}", f"--map-group={gid}"))
+    return {"profiles": profiles, "strategy": "bind", "flags": flags}
 
 
 
@@ -112,11 +135,12 @@ class LinuxDriver:
         with open(spec_path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
 
-        # GPU passthrough (ADR-010): validated + strategy picked host-side;
-        # the strategy reaches the stage-2 launcher through the environment
-        # (never written into the spec, which is strictly validated).
+        # GPU passthrough (ADR-010/ADR-012): validated + strategy picked
+        # host-side; the strategy reaches the stage-2 launcher through the
+        # environment (never written into the spec, which is strictly
+        # validated).
         gpu_plan = plan_gpu(spec)
-        if gpu_plan["profile"]:
+        if gpu_plan["profiles"]:
             extra_env = dict(extra_env or {})
             extra_env["SANDCASTLE_GPU_STRATEGY"] = gpu_plan["strategy"]
 

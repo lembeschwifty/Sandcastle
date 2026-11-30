@@ -27,6 +27,7 @@ PROBES = (
     "seccomp",
     "rlimit",
     "gpu-amd",
+    "gpu-nvidia",
     "user-notif",
 )
 
@@ -233,10 +234,19 @@ def _probe_body(name: str) -> str:
 
         if name == "gpu-amd":
             from . import gpu
-            summary = gpu.host_summary()
+            summary = gpu.amd_summary()
             if summary is None:
                 return ("WARN no AMD GPU on this host (/dev/kfd missing); "
                         "specs with gpu.amd fail fast with a clear error")
+            return f"OK {summary}"
+
+        if name == "gpu-nvidia":
+            from . import gpu
+            summary = gpu.nvidia_summary()
+            if summary is None:
+                return ("WARN no NVIDIA GPU on this host (/dev/nvidiactl "
+                        "missing); specs with gpu.nvidia fail fast with a "
+                        "clear error")
             return f"OK {summary}"
 
         return f"FAIL unknown probe {name}"

@@ -15,8 +15,10 @@ DEFAULT_ENV_PASS = ("LANG", "LC_ALL", "TERM", "TZ")
 NETWORK_MODES = ("off", "loopback")
 MOUNT_MODES = ("ro", "rw")
 
-# AMD GPU passthrough profiles (ADR-010). Defined here (not in gpu.py)
-# so spec validation never imports runtime modules.
+# GPU passthrough vendors (ADR-010 AMD, ADR-012 NVIDIA) and profiles.
+# Defined here (not in gpu.py) so spec validation never imports runtime
+# modules.
+GPU_VENDORS = ("amd", "nvidia")
 GPU_PROFILES = ("compute", "full")
 
 # Mount targets the sandbox builds itself; spec mounts must not shadow
@@ -104,15 +106,23 @@ class Spec:
         return self.raw.get("offline", {"pip": True, "npm": False})
 
     @property
-    def gpu_amd_profile(self) -> "str | None":
-        """The AMD GPU profile for this run, or None when GPU is off."""
+    def gpu_profiles(self) -> dict:
+        """{vendor: profile} for every enabled GPU vendor; empty = GPU off.
+
+        A vendor set to true (or an object without a profile) uses the
+        default profile, "compute"; false or absent means explicitly off.
+        """
         gpu = self.raw.get("gpu", {})
-        amd = gpu.get("amd")
-        if amd is True:
-            return "compute"
-        if amd is False or amd is None:
-            return None
-        return amd.get("profile", "compute")
+        profiles = {}
+        for vendor in GPU_VENDORS:
+            value = gpu.get(vendor)
+            if value is True:
+                profiles[vendor] = "compute"
+            elif value is False or value is None:
+                continue
+            else:
+                profiles[vendor] = value.get("profile", "compute")
+        return profiles
 
     @property
     def attribution_native(self) -> bool:
@@ -224,31 +234,35 @@ class Spec:
         if unknown_off:
             raise SpecError(f"unknown offline key(s): {', '.join(sorted(unknown_off))}")
 
-        # -- GPU passthrough (ADR-010): opt-in, strict, default off -----
+        # -- GPU passthrough (ADR-010/ADR-012): opt-in, strict, default off
         gpu = self.raw.get("gpu", {})
         if not isinstance(gpu, dict):
             raise SpecError("gpu must be an object")
-        unknown_gpu = set(gpu) - {"amd"}
+        unknown_gpu = set(gpu) - set(GPU_VENDORS)
         if unknown_gpu:
             raise SpecError(f"unknown gpu key(s): {', '.join(sorted(unknown_gpu))}")
-        if "gpu" in self.raw and "amd" not in gpu:
-            raise SpecError("gpu requires an 'amd' key (other vendors are v2)")
-        amd = gpu.get("amd")
-        if amd is True or amd is False:
-            pass  # true = default profile (compute); false = explicitly off
-        elif isinstance(amd, dict):
-            unknown_amd = set(amd) - {"profile"}
-            if unknown_amd:
-                raise SpecError(
-                    f"unknown gpu.amd key(s): {', '.join(sorted(unknown_amd))}")
-            profile = amd.get("profile", "compute")
-            if profile not in GPU_PROFILES:
-                raise SpecError(
-                    f"gpu.amd.profile must be one of {GPU_PROFILES}")
-        elif amd is not None:
+        if "gpu" in self.raw and not (set(gpu) & set(GPU_VENDORS)):
             raise SpecError(
-                "gpu.amd must be true, false, or an object with an "
-                "optional 'profile' key")
+                "gpu requires an 'amd' and/or 'nvidia' key (other vendors "
+                "are not supported)")
+        for vendor in GPU_VENDORS:
+            value = gpu.get(vendor)
+            if value is True or value is False or value is None:
+                continue  # true = default profile (compute); false = off
+            if isinstance(value, dict):
+                unknown_vendor = set(value) - {"profile"}
+                if unknown_vendor:
+                    raise SpecError(
+                        f"unknown gpu.{vendor} key(s): "
+                        f"{', '.join(sorted(unknown_vendor))}")
+                profile = value.get("profile", "compute")
+                if profile not in GPU_PROFILES:
+                    raise SpecError(
+                        f"gpu.{vendor}.profile must be one of {GPU_PROFILES}")
+            else:
+                raise SpecError(
+                    f"gpu.{vendor} must be true, false, or an object with "
+                    f"an optional 'profile' key")
 
         # -- Native attribution (ADR-011): opt-in, strict, default off --
         attribution = self.raw.get("attribution", {})
