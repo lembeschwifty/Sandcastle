@@ -34,6 +34,8 @@ def check(name, cond, detail=""):
 def main() -> int:
     exe = os.path.abspath(sys.argv[1])
     assert os.path.isfile(exe), f"no such executable: {exe}"
+    if not IS_WINDOWS and not os.access(exe, os.X_OK):
+        os.chmod(exe, 0o755)  # CI artifact downloads lose the exec bit
     ok = True
 
     tmp = tempfile.mkdtemp(prefix="sc-smoke-")

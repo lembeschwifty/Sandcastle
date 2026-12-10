@@ -60,4 +60,5 @@ jobs:
           name: ${{ matrix.artifact }}
           path: dist
       - name: Smoke-test the executable
+        shell: bash  # glob dist/sandcastle* must expand on Windows too
         run: python3 tests/smoke_exe.py dist/sandcastle*
