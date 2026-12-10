@@ -247,9 +247,10 @@ python3 -m sandcastle.probes
 ```
 
 See `docs/architecture.md` for the decision record behind the design,
-`docs/scrutiny-protocol.md` for the dependency-gate protocol, and
-`docs/packaging-plan.md` for the plan to ship installable executables
-(Windows + Linux).
+`docs/scrutiny-protocol.md` for the dependency-gate protocol,
+`docs/packaging-plan.md` for the installable executables (Windows +
+Linux, shipped as v0.5.0), and `docs/tui-plan.md` for the planned
+non-browser terminal UI (`sandcastle tui`).
 
 ---
 

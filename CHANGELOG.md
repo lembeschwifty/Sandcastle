@@ -4,7 +4,7 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
-## [Unreleased] — v0.5.0 packaging (ADR-014, docs/packaging-plan.md)
+## [0.5.0] - 2026-12-10 — installable executables (ADR-014, docs/packaging-plan.md)
 
 ### Added
 - Frozen-executable support (ADR-014): `sandcastle/_frozen.py` re-exec
@@ -22,6 +22,13 @@ semantic versioning.
   vm fail-fast, ui boot + token checks, Linux real sandboxed run /
   Windows clean "No verified driver" exit 2). New
   `tests/unit/test_frozen.py` covers the shims.
+- Released as installable executables (GitHub Releases, tag v0.5.0):
+  `sandcastle-linux-x86_64`, `sandcastle-linux-aarch64`,
+  `sandcastle-windows-x86_64.exe` + SHA256SUMS. Unsigned v1 (SmartScreen
+  warning on Windows until a signing cert is bought — owner decision).
+- Plan for a non-browser UI added: `docs/tui-plan.md` (`sandcastle tui`,
+  stdlib curses, zero new dependencies; ssh/mobile story; Windows exe
+  fails fast there until a gated windows-curses wheel is approved).
 
 ## [0.4.0] - 2026-12-07
 

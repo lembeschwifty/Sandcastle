@@ -4,4 +4,4 @@ Zero third-party dependencies: Python stdlib plus Linux kernel primitives
 (user/mount/pid/net namespaces, seccomp-BPF, rlimits).
 """
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
