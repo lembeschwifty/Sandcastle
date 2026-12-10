@@ -12,7 +12,7 @@ import unittest
 import unittest.mock as mock
 
 from sandcastle import gpu
-from tests.helpers import LINUX_ONLY
+from tests.helpers import LINUX_ONLY, SANDBOX_ONLY
 
 
 def fake_char_factory(paths, gid=44, major=235, minors=None, mode=0o660):
@@ -244,7 +244,7 @@ class MknodProbeTests(unittest.TestCase):
             self.assertFalse(gpu.mknod_capable())
 
 
-@LINUX_ONLY
+@SANDBOX_ONLY  # real mounts/mknod need working unprivileged userns
 class SetupGpuTests(unittest.TestCase):
     """launch._setup_gpu logic (mount effects mocked; no real mounts).
 
