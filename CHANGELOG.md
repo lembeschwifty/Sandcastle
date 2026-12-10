@@ -29,6 +29,11 @@ semantic versioning.
 - Plan for a non-browser UI added: `docs/tui-plan.md` (`sandcastle tui`,
   stdlib curses, zero new dependencies; ssh/mobile story; Windows exe
   fails fast there until a gated windows-curses wheel is approved).
+- User documentation: `docs/user-guide.md` — how SandCastle works, install
+  (source + release executables), web-console view-by-view reference,
+  CLI reference with exit codes, spec keys, practical examples, and
+  troubleshooting; linked from the README, with an animated 10,000 ft
+  overview (`docs/img/sandcastle-overview.gif`, made with gif-studio).
 
 ## [0.4.0] - 2026-12-07
 

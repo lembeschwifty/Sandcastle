@@ -18,6 +18,10 @@ python3 -m sandcastle.cli run -- python3 build_script.py
 python3 -m sandcastle.cli report      # see what tried to reach the network
 ```
 
+New here? The [user guide](docs/user-guide.md) walks through how
+SandCastle works, every web-console view, every CLI command, and
+practical examples — with an animated overview at the top.
+
 ## How the lockdown works
 
 Three independent layers, so a bug in one is not an escape:
@@ -246,7 +250,9 @@ python3 -m unittest discover -s tests
 python3 -m sandcastle.probes
 ```
 
-See `docs/architecture.md` for the decision record behind the design,
+See `docs/user-guide.md` for the end-to-end user guide (install, web
+console, CLI, spec, examples), `docs/architecture.md` for the decision
+record behind the design,
 `docs/scrutiny-protocol.md` for the dependency-gate protocol,
 `docs/packaging-plan.md` for the installable executables (Windows +
 Linux, shipped as v0.5.0), and `docs/tui-plan.md` for the planned
