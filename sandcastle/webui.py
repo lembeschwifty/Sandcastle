@@ -612,15 +612,23 @@ def serve(spec_path: str, port: int = DEFAULT_PORT):
     return server, server.server_address[1], handler.console.token
 
 
-def serve_forever(spec_path: str, port: int = DEFAULT_PORT) -> int:
+def serve_forever(spec_path: str, port: int = DEFAULT_PORT,
+                  token_file: "str | None" = None) -> int:
     server, actual_port, token = serve(spec_path, port)
+    url = f"http://127.0.0.1:{actual_port}/?token={token}"
     sys.stdout.write(
         f"\nSandCastle Console v{__version__}\n"
         f"  spec:     {os.path.abspath(spec_path)}\n"
-        f"  serving:  http://127.0.0.1:{actual_port}/?token={token}\n"
+        f"  serving:  {url}\n"
         f"  loopback only; the token above authorizes this session\n\n"
         f"  Ctrl-C to stop\n")
     sys.stdout.flush()
+    if token_file:
+        # scriptable/agent-friendly: the URL+token on disk (0600), because
+        # a frozen exe's stdout banner may stay buffered when piped
+        fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            fh.write(url + "\n")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

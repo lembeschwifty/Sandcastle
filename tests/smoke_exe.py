@@ -68,9 +68,10 @@ def main() -> int:
     _s.bind(("127.0.0.1", 0))
     port = _s.getsockname()[1]
     _s.close()
+    token_file = os.path.join(tmp, "console-url.txt")
     proc = subprocess.Popen([exe, "ui", "--spec",
                              os.path.join(tmp, "sandcastle.json"),
-                             "--port", str(port)],
+                             "--port", str(port), "--token-file", token_file],
                             cwd=tmp, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
     try:
@@ -88,6 +89,19 @@ def main() -> int:
             except OSError:
                 time.sleep(0.5)
         ok &= check("ui server comes up", up)
+        # the URL+token land in --token-file even when stdout stays buffered
+        url = None
+        deadline = time.time() + 10
+        while time.time() < deadline and url is None:
+            if os.path.exists(token_file):
+                with open(token_file) as fh:
+                    url = fh.read().strip() or None
+            if url is None:
+                time.sleep(0.3)
+        ok &= check("ui --token-file written", url is not None)
+        if url:
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                ok &= check("ui page 200 with token", resp.status == 200)
         if up:
             try:
                 urllib.request.urlopen(base, timeout=5)

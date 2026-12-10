@@ -214,7 +214,8 @@ def _cmd_ui(args) -> int:
     from . import webui
     path = getattr(args, "spec", None) or os.path.join(os.getcwd(), SPEC_FILENAME)
     _load_spec(args)  # standard fail-fast if no spec exists
-    return webui.serve_forever(path, args.port)
+    return webui.serve_forever(path, args.port,
+                               token_file=getattr(args, "token_file", None))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -318,6 +319,10 @@ def build_parser() -> argparse.ArgumentParser:
                            "(default: ./sandcastle.json)")
     p_ui.add_argument("--port", type=int, default=8642,
                      help="port on 127.0.0.1 (default: %(default)s)")
+    p_ui.add_argument("--token-file", default=None, metavar="PATH",
+                      help="also write the console URL+token to this file "
+                           "(mode 0600) — for scripts/agents, since a frozen "
+                           "exe's stdout banner may stay buffered when piped")
     p_ui.set_defaults(func=_cmd_ui)
 
     p_vm = sub.add_parser(
