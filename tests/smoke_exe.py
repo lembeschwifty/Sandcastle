@@ -125,7 +125,10 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             proc.kill()
 
-    # 5. OS-specific run behavior
+    # 5. OS-specific run behavior. On Linux, a real sandboxed run only
+    # when this host actually allows unprivileged userns (GitHub-hosted
+    # runners block uid_map writes even though unshare exists); elsewhere
+    # the run must still fail cleanly (no traceback).
     if IS_WINDOWS:
         p = run(exe, ["run", "--", "echo", "hi"], tmp)
         ok &= check("run on Windows -> rc 2, clean one-line driver error",
@@ -133,10 +136,24 @@ def main() -> int:
                     and "Traceback" not in p.stderr,
                     p.stderr.strip()[:120])
     else:
+        sandbox_ok = False
+        try:
+            probe = subprocess.run(
+                ["unshare", "--user", "--map-root-user", "true"],
+                capture_output=True, timeout=15)
+            sandbox_ok = probe.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            sandbox_ok = False
         p = run(exe, ["run", "--", "echo", "smoke-ok"], tmp, timeout=120)
-        ok &= check("run -- echo smoke-ok inside a real sandbox",
-                    p.returncode == 0 and "smoke-ok" in p.stdout,
-                    (p.stdout + p.stderr).strip()[:160])
+        if sandbox_ok:
+            ok &= check("run -- echo smoke-ok inside a real sandbox",
+                        p.returncode == 0 and "smoke-ok" in p.stdout,
+                        (p.stdout + p.stderr).strip()[:160])
+        else:
+            ok &= check("run fails cleanly on a userns-blocked host (no traceback)",
+                        p.returncode != 0 and "Traceback" not in p.stderr
+                        and "Traceback" not in p.stdout,
+                        (p.stdout + p.stderr).strip()[:160])
 
     print("SMOKE " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1

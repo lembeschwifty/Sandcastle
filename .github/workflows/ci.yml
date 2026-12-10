@@ -19,5 +19,9 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run the full test suite
         run: python3 -m unittest discover -s tests
+      # Informational: host capability report. Not gating — GitHub-hosted
+      # runners block unprivileged userns, so namespace probes legitimately
+      # FAIL there; the test suite gates on real capability instead.
       - name: Probe check
+        continue-on-error: true
         run: python3 -m sandcastle.probes

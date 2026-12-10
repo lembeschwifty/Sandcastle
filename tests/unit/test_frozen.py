@@ -1,4 +1,5 @@
 """Unit tests for the frozen-executable re-exec helpers (ADR-014)."""
+import os
 import sys
 import unittest
 import unittest.mock as mock
@@ -42,8 +43,10 @@ class ArgvTests(unittest.TestCase):
         with mock.patch.object(sys, "frozen", True, create=True):
             try:
                 argv = _frozen.pip_argv()
+                # a python from PATH (may legitimately BE sys.executable,
+                # e.g. CI runners where python3 on PATH is the interpreter)
                 self.assertEqual(argv[1:], ["-m", "pip"])
-                self.assertNotEqual(argv[0], sys.executable)
+                self.assertTrue(os.path.basename(argv[0]).startswith("python"))
             except RuntimeError as exc:
                 self.assertIn("does not bundle", str(exc))
 

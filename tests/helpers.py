@@ -27,11 +27,31 @@ LINUX_ONLY = unittest.skipUnless(
     IS_LINUX, "needs a Linux host (user namespaces / seccomp / real /dev, /proc)")
 
 
+_sandbox_probe_cache = None
+
+
 def linux_sandbox_available() -> bool:
+    """Empirical, not just binary presence: GitHub-hosted runners ship
+    unshare but block unprivileged userns (uid_map write -> EPERM), so a
+    real `unshare --user --map-root-user true` is the only honest gate."""
+    global _sandbox_probe_cache
+    if _sandbox_probe_cache is not None:
+        return _sandbox_probe_cache
     if not IS_LINUX:
+        _sandbox_probe_cache = False
         return False
     import shutil
-    return shutil.which("unshare") is not None
+    if shutil.which("unshare") is None:
+        _sandbox_probe_cache = False
+        return False
+    try:
+        proc = subprocess.run(
+            ["unshare", "--user", "--map-root-user", "true"],
+            capture_output=True, timeout=15)
+        _sandbox_probe_cache = proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        _sandbox_probe_cache = False
+    return _sandbox_probe_cache
 
 
 SANDBOX_ONLY = unittest.skipUnless(
