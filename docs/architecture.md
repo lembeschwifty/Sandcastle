@@ -284,9 +284,89 @@ and fails fast rather than silently dropping devices. GPU-present
 behavior still awaits hardware verification on the owner's machines
 (honest limitation: the build host has no NVIDIA GPU either).
 
+## ADR-013: Opt-in VM boundary — hypervisor-backed loginable VMs on the host
+
+**Context.** The sandbox shares the host kernel (ADR-001..ADR-012 are
+namespace/seccomp containment, not 0-day defense). The README already
+named "a VM boundary (Firecracker or gVisor)" as the planned next step for
+hostile code at scale; the owner now wants spawnable VMs that a user or an
+agent can LOG INTO for interactive testing and analysis — a real guest
+with a hardware kernel boundary between guest and host, complementing
+`run`/`shell` (which lock code into namespaces on the shared kernel).
+
+**Options.** (1) Firecracker microVMs driven over their unix-socket API;
+(2) QEMU, the hypervisor present on most Linux dev hosts, with a serial
+console on a unix socket plus an optional loopback-only ssh forward; (3)
+gVisor (a userspace kernel, not a VM — no login shell semantics). Option 2
+was chosen first: it needs no extra daemon, gives a real login console out
+of the box (`-serial unix:...`), and QEMU's user-mode networking provides
+the agent-friendly ssh path (`hostfwd=tcp:127.0.0.1:PORT-:22`). The
+hypervisor is treated exactly like `unshare` (ADR-002): an external system
+binary looked up on PATH, probed, and failed fast with an actionable
+message when absent — no new Python dependency (ADR-001 holds). A
+registry (`vm._ARCH_BINARIES`) maps host arch to binary so Firecracker or
+another hypervisor can be added without restructuring.
+
+**Decision.** New opt-in spec key `vm` (strict validation like `gpu`):
+`enabled`, `hypervisor` (`auto`/`qemu`), `image` (required when enabled),
+optional `kernel`/`initrd`/`append` for direct kernel boot, `cpus`,
+`memory_mb`, `network` (`none` default, or `user` = QEMU user-mode NAT),
+`ssh_port` (only with `network: user`; hostfwd bound to 127.0.0.1 only,
+range 1024-65535, checked free before launch) and `ssh_user`. New CLI
+family `sandcastle vm start|stop|status|console|ssh`. Semantics:
+
+- `vm start` spawns the hypervisor as a managed background child (Popen,
+  own session, log to `hypervisor.log`), waits for the console socket to
+  appear and fails closed (child killed, exit 2, log tail shown) if the
+  hypervisor exits or never creates it. KVM vs TCG is probed per run by
+  opening /dev/kvm read-write — never assumed; without KVM the VM runs
+  under TCG (slow, same guest<->host isolation).
+- `vm console` attaches stdio to the serial console unix socket (raw tty,
+  Ctrl-] detaches) — the user's login path (guest image needs a getty on
+  ttyS0 / console=ttyS0). `vm ssh` prints or runs the ssh command through
+  the loopback forward — the agent's path. `vm status` (exit 0 running,
+  1 not running, 2 error) and `vm stop` (SIGTERM -> SIGKILL, idempotent).
+- State (`vm.json` with pid + full argv, console socket, log) lives in
+  `~/.local/state/sandcastle/vm/<sha256(spec path)>` (override:
+  SANDCASTLE_VM_STATE_DIR) — deliberately OUTSIDE the workdir: the workdir
+  is mounted read-write at /work inside sandboxes, and a sandboxed
+  workload must never reach the VM console socket or pid state. The
+  sandbox's /tmp is a fresh tmpfs, so host state paths are unreachable
+  from inside a sandbox by default. `stop` only signals a pid whose
+  /proc cmdline equals the recorded argv (tamper guard), so a rewritten
+  state file cannot turn `vm stop` into signaling an arbitrary process.
+- Networking: `none` (default) = no NIC; `user` = guest egress through
+  the host (a trust decision, like a spec mount — documented) plus the
+  loopback-only ssh hostfwd. No host filesystem sharing (no 9p/virtfs)
+  in this version; files move via ssh/scp or the console.
+- `probes` gains two HOST-side probes (VMs spawn on the host, not in a
+  namespace): `kvm` (PASS/WARN) and `vm-hypervisor` (PASS/WARN listing
+  the binary + version) — WARN never fails the probes run, matching the
+  GPU probes; vm specs fail fast (exit 2) instead. 16 probes total.
+
+**Consequences / honest limits.** The console (`sandcastle ui`) exposes a
+VM view (start/stop/status + live serial console over SSE, input via POST)
+through the same `sandcastle.vm` code path, keeping the token + Host-header
+posture of ADR-009. The VM runs on the host with the
+invoking user's privileges — it is a trusted-side tool; the boundary it
+provides is guest<->host hardware isolation, and it composes with the
+sandbox (run sandboxes inside the VM). `network: user` gives the guest
+outbound network through the host. The build host has no
+hypervisor/KVM/guest image, so live boots are covered only by the opt-in
+integration test (SANDCASTLE_TEST_VM_IMAGE) — everything else (argv
+construction, probing, state lifecycle, tamper guard, console pump) is
+unit-tested with a stub hypervisor process. Firecracker/gVisor remain
+possible later additions behind the same registry.
+
+**Decision:** opt-in `vm` spec key + `sandcastle vm` family, QEMU first,
+state outside the workdir, tamper-guarded stop, WARN-capable probes.
+Status: accepted (owner request, Dec 2026).
+
 ## Known limitations (honest, by standing order)
 
-- Shared kernel: containment, not 0-day defense.
+- Shared kernel: sandbox containment is not 0-day defense. The opt-in
+  `vm` boundary (ADR-013) is the stronger answer for interactive or
+  hostile-at-scale work; the sandbox itself still shares the host kernel.
 - Native attribution requires a seccomp(2)-capable host; elsewhere the
   default (Python-level tripwire) applies and attribution specs fail fast.
 - macOS/Windows drivers deferred to v2 with hardware testing.

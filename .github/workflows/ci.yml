@@ -18,5 +18,5 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Run the full test suite
         run: python3 -m unittest discover -s tests
-      - name: Doctor probe check
-        run: python3 -m sandcastle.doctor
+      - name: Probe check
+        run: python3 -m sandcastle.probes

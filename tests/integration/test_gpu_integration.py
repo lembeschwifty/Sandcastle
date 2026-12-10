@@ -10,9 +10,10 @@ await hardware verification on the owner's machines.
 import os
 import unittest
 
-from tests.helpers import make_workdir, run_cli, write_spec
+from tests.helpers import SANDBOX_ONLY, make_workdir, run_cli, write_spec
 
 
+@SANDBOX_ONLY
 class GpuFailFastTests(unittest.TestCase):
     """A GPU spec on a GPU-less host must fail fast, cleanly, exit 2.
 
@@ -74,6 +75,7 @@ class GpuFailFastTests(unittest.TestCase):
         self.assertIn("gpu-off-ok", proc.stdout)
 
 
+@SANDBOX_ONLY
 class ProbesGpuWarnTests(unittest.TestCase):
     def test_gpu_amd_probe_warns_never_fails_on_gpuless_host(self):
         from sandcastle import probes
@@ -123,7 +125,7 @@ class ProbesGpuWarnTests(unittest.TestCase):
         from sandcastle import probes
         self.assertIn("gpu-amd", probes.PROBES)
         self.assertIn("gpu-nvidia", probes.PROBES)
-        self.assertEqual(len(probes.PROBES), 14)
+        self.assertEqual(len(probes.PROBES), 16)  # + kvm, vm-hypervisor (ADR-013)
 
 
 class ConsoleGpuApiTests(unittest.TestCase):
@@ -221,6 +223,7 @@ class ConsoleGpuApiTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(payload["spec"]["gpu"]["amd"]["profile"], "full")
 
+    @SANDBOX_ONLY  # namespace probes need a Linux host
     def test_probes_snapshot_includes_gpu_probe(self):
         # wait for the background probes run to finish (bounded)
         import time

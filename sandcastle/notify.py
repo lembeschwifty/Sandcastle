@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import ctypes
 import errno
-import fcntl
+try:
+    import fcntl
+except ImportError:  # non-Linux: the USER_NOTIF supervisor is Linux-only
+    fcntl = None
 import json
 import os
 import platform
@@ -86,9 +89,6 @@ SECCOMP_IOCTL_NOTIF_ID_VALID = _IOC(_IOC_READ, 2, 8)
 FAMILY_NAMES = {2: "AF_INET (IPv4)", 10: "AF_INET6 (IPv6)",
                17: "AF_PACKET", 16: "AF_NETLINK"}
 
-_libc = ctypes.CDLL(None, use_errno=True)
-
-
 def supported() -> bool:
     """Cheap pre-flight: kernel >= 5.0 and x86_64 (heuristic only)."""
     try:
@@ -109,6 +109,8 @@ def capable() -> bool:
     The child installs a filter but exits immediately, so the check is
     harmless. Callers use this to fail fast with an actionable message.
     """
+    if not hasattr(os, "fork"):
+        return False  # non-posix host (Windows): no fork, no USER_NOTIF
     pid = os.fork()
     if pid == 0:
         try:

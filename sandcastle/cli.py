@@ -4,12 +4,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
+import subprocess
 import sys
 
 from . import __version__, depcache, report
 from .drivers import DriverError, get_driver
 from .gpu import GpuError
 from .spec import SPEC_FILENAME, Spec, SpecError
+from .vm import VmError
 
 
 def _cmd_init(args) -> int:
@@ -41,12 +44,16 @@ def _cmd_init(args) -> int:
     return 0
 
 
-def _load_spec(args) -> Spec:
+def _load_spec_with_path(args):
     path = getattr(args, "spec", None) or os.path.join(os.getcwd(), SPEC_FILENAME)
     if not os.path.exists(path):
         # fail loudly; implicit specs hide which sandbox ran.
         raise SpecError(f"no spec found at {path}; run 'sandcastle init' or pass --spec")
-    return Spec.load(path)
+    return Spec.load(path), os.path.abspath(path)
+
+
+def _load_spec(args) -> Spec:
+    return _load_spec_with_path(args)[0]
 
 
 def _prepare_workdir(spec: Spec) -> None:
@@ -139,6 +146,68 @@ def _cmd_report(args) -> int:
 def _cmd_probes(args) -> int:
     from . import probes
     return probes.run_all()
+
+
+def _cmd_vm(args) -> int:
+    from . import vm as vm_mod
+    spec, path = _load_spec_with_path(args)
+    action = args.vm_action
+
+    if action == "start":
+        state = vm_mod.start(spec, path)
+        accel = ("KVM hardware acceleration" if state["kvm"]
+                 else "TCG software emulation (no /dev/kvm on this host)")
+        print(f"VM started: pid {state['pid']} ({state['binary']}; {accel})")
+        print(f"  image:   {state['image']}")
+        if state.get("ssh_port"):
+            print(f"  ssh:     {vm_mod.shell_join(vm_mod.ssh_command(state))}")
+        print("  console: sandcastle vm console   (Ctrl-] detaches when interactive)")
+        print("  status:  sandcastle vm status")
+        print("  stop:    sandcastle vm stop")
+        return 0
+
+    if action == "stop":
+        result = vm_mod.stop(path)
+        print(result["note"])
+        return 1 if result.get("refused") else 0
+
+    if action == "status":
+        if spec.vm_config is None:
+            raise VmError("spec has no enabled 'vm' section; nothing to report")
+        info = vm_mod.status(path)
+        if getattr(args, "json", False):
+            print(json.dumps(info, indent=2))
+        elif info["running"]:
+            print(f"running: pid {info['pid']} ({info['binary']}), "
+                  f"kvm={'on' if info['kvm'] else 'off'}, "
+                  f"uptime {info['uptime_s']}s")
+            print(f"  image:   {info['image']}")
+            if info.get("ssh_command"):
+                print(f"  ssh:     {info['ssh_command']}")
+            print("  console: sandcastle vm console")
+        else:
+            print("not running ('sandcastle vm start' to launch)")
+        return 0 if info["running"] else 1
+
+    if action == "console":
+        return vm_mod.console(spec, path)
+
+    if action == "ssh":
+        if spec.vm_config is None:
+            raise VmError("spec has no enabled 'vm' section")
+        state, alive, matches = vm_mod.inspect(path)
+        if state is None or not (alive and matches):
+            raise VmError("VM is not running; 'sandcastle vm start' first")
+        cmd = list(getattr(args, "ssh_cmd", None) or [])
+        if cmd and cmd[0] == "--":  # argparse REMAINDER keeps the separator
+            cmd = cmd[1:]
+        target = vm_mod.ssh_command(state, cmd or None)
+        if not cmd:
+            print(vm_mod.shell_join(target))
+            return 0
+        return subprocess.run(target, check=False).returncode
+
+    raise VmError(f"unknown vm action: {action}")
 
 
 def _cmd_ui(args) -> int:
@@ -251,6 +320,43 @@ def build_parser() -> argparse.ArgumentParser:
                      help="port on 127.0.0.1 (default: %(default)s)")
     p_ui.set_defaults(func=_cmd_ui)
 
+    p_vm = sub.add_parser(
+        "vm", help="manage the spec's virtual machine (opt-in VM boundary)",
+        description="Manage the opt-in virtual machine declared by the "
+                    "spec's 'vm' section (ADR-013): start/stop a "
+                    "hypervisor-backed VM on this host, then log into it "
+                    "via the serial console or a loopback-only ssh "
+                    "forward. The VM runs on the HOST, not inside a "
+                    "sandbox: it provides a hardware kernel boundary "
+                    "between guest and host for interactive testing and "
+                    "analysis.")
+    vm_sub = p_vm.add_subparsers(dest="vm_action", required=True)
+
+    def _add_vm_action(name, help_text, with_json=False, with_cmd=False):
+        p = vm_sub.add_parser(name, help=help_text)
+        p.add_argument("--spec", default=None,
+                       help="path to sandcastle.json "
+                            "(default: ./sandcastle.json)")
+        if with_json:
+            p.add_argument("--json", action="store_true",
+                           help="machine-readable output")
+        if with_cmd:
+            # dest must not be "command": the top-level subparsers already
+            # use that dest, and main() treats args.command == [] as bare `run`
+            p.add_argument("ssh_cmd", nargs=argparse.REMAINDER, metavar="cmd",
+                           help="optional: run this command over ssh, after --")
+        return p
+
+    _add_vm_action("start", "spawn the VM in the background and print how to log in")
+    _add_vm_action("stop", "terminate the VM (SIGTERM, escalating to SIGKILL)")
+    _add_vm_action("status", "show whether the VM is running and how to reach it "
+                             "(exit 0 running, 1 not running)", with_json=True)
+    _add_vm_action("console", "attach this terminal to the VM serial console "
+                              "(log in at the guest prompt; Ctrl-] detaches)")
+    _add_vm_action("ssh", "print the ssh command for the VM's loopback forward, "
+                          "or run a command over ssh", with_cmd=True)
+    p_vm.set_defaults(func=_cmd_vm)
+
     return parser
 
 
@@ -269,9 +375,10 @@ def main(argv=None) -> int:
     except SpecError as exc:
         print(f"sandcastle: {exc}", file=sys.stderr)
         return 2
-    except (DriverError, GpuError) as exc:
-        # environment cannot satisfy the request (GPU missing, driver
-        # unavailable): a clean one-line error, never a traceback
+    except (DriverError, GpuError, VmError) as exc:
+        # environment cannot satisfy the request (GPU missing, driver or
+        # hypervisor unavailable, bad vm state): a clean one-line error,
+        # never a traceback
         print(f"sandcastle: {exc}", file=sys.stderr)
         return 2
 

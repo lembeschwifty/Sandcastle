@@ -29,7 +29,13 @@ PROBES = (
     "gpu-amd",
     "gpu-nvidia",
     "user-notif",
+    "kvm",
+    "vm-hypervisor",
 )
+
+# Probes that run on the HOST itself, not inside a namespace: VMs are
+# spawned on the host by `sandcastle vm`, so host capability is what counts.
+HOST_SIDE_PROBES = ("unshare-binary", "kvm", "vm-hypervisor")
 
 
 def _run_probe(name: str):
@@ -42,10 +48,8 @@ def _run_probe(name: str):
     env = dict(os.environ)
     env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
 
-    if name == "unshare-binary":
-        if shutil.which("unshare"):
-            return True, "PASS", "unshare found on PATH"
-        return False, "FAIL", "util-linux 'unshare' missing"
+    if name in HOST_SIDE_PROBES:
+        return _host_probe(name)
 
     ns = ["unshare", "--user", "--map-root-user", "--mount",
           "--pid", "--fork", "--net", "--ipc", "--uts"]
@@ -64,6 +68,40 @@ def _run_probe(name: str):
         return True, "WARN", out[5:].strip()
     return False, "FAIL", ((proc.stdout + proc.stderr).strip()[:200]
                            or f"exit {proc.returncode}")
+
+
+def _host_probe(name: str):
+    """Probes that run on the host itself (no namespace); (ok, status, detail).
+
+    Like the GPU probes these are WARN-capable where absence is legitimate:
+    a missing hypervisor or /dev/kvm never fails the probes run (the
+    sandbox itself does not need them); `vm` specs fail fast instead.
+    """
+    if name == "unshare-binary":
+        if shutil.which("unshare"):
+            return True, "PASS", "unshare found on PATH"
+        return False, "FAIL", "util-linux 'unshare' missing"
+
+    if name == "kvm":
+        from . import vm
+        if vm.kvm_available():
+            return True, "PASS", ("KVM available (/dev/kvm read-write); "
+                                  "VMs use hardware acceleration")
+        return True, "WARN", ("no /dev/kvm access; VMs fall back to TCG "
+                              "software emulation (slower, same isolation); "
+                              "vm specs keep working")
+
+    if name == "vm-hypervisor":
+        from . import vm
+        try:
+            prefix = vm.find_hypervisor("auto")
+        except vm.VmError as exc:
+            return True, "WARN", (f"no hypervisor binary on PATH ({exc}); "
+                                  "vm specs fail fast with a clear error")
+        version = vm.hypervisor_version(prefix[0])
+        return True, "PASS", f"{prefix[0]} found ({version})"
+
+    return False, "FAIL", f"unknown host probe {name}"
 
 
 def _probe_body(name: str) -> str:

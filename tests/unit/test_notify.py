@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from sandcastle import notify
+from tests.helpers import LINUX_ONLY
 
 
 class IoctlEncodingTests(unittest.TestCase):
@@ -60,6 +61,7 @@ class SupportedTests(unittest.TestCase):
             self.assertFalse(notify.supported())
 
 
+@LINUX_ONLY
 class CapableTests(unittest.TestCase):
     def test_capable_returns_a_real_bool(self):
         # host-dependent by design (forks a child that really attempts
@@ -180,6 +182,7 @@ class ResolvePidTests(unittest.TestCase):
             self.assertEqual(notify._resolve_pid(self._fake_req(), 99), 99)
 
 
+@LINUX_ONLY
 class FailClosedTests(unittest.TestCase):
     """Any supervisor fault must kill the workload and exit 125."""
 

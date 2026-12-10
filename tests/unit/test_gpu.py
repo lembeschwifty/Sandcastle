@@ -12,6 +12,7 @@ import unittest
 import unittest.mock as mock
 
 from sandcastle import gpu
+from tests.helpers import LINUX_ONLY
 
 
 def fake_char_factory(paths, gid=44, major=235, minors=None, mode=0o660):
@@ -39,6 +40,7 @@ class _PatchMixin:
                                           if fnmatch.fnmatch(p, pattern)])
 
 
+@LINUX_ONLY
 class DeviceNodeTests(unittest.TestCase):
     def test_real_char_node_detects_dev_null(self):
         st = gpu._char_node("/dev/null")
@@ -61,6 +63,7 @@ class DeviceNodeTests(unittest.TestCase):
         self.assertFalse(gpu.world_open(gpu.DeviceNode("/dev/kfd", 235, 0, 44, 0o600)))
 
 
+@LINUX_ONLY
 class AmdEnumerateDevicesTests(_PatchMixin, unittest.TestCase):
     def test_compute_profile_expansion(self):
         paths = {"/dev/kfd", "/dev/dri/renderD128", "/dev/dri/renderD129"}
@@ -118,6 +121,7 @@ class AmdEnumerateDevicesTests(_PatchMixin, unittest.TestCase):
                 gpu.enumerate_devices("amd", "compute")
 
 
+@LINUX_ONLY
 class NvidiaEnumerateDevicesTests(_PatchMixin, unittest.TestCase):
     """NVIDIA device sets (ADR-012): ctl + nvidiaN* + uvm (+ modeset)."""
 
@@ -191,6 +195,7 @@ class NvidiaEnumerateDevicesTests(_PatchMixin, unittest.TestCase):
         self.assertIn("unknown GPU vendor", str(ctx.exception))
 
 
+@LINUX_ONLY
 class SummaryTests(_PatchMixin, unittest.TestCase):
     def test_no_amd_host_returns_none(self):
         if gpu._char_node("/dev/kfd") is not None:
@@ -225,6 +230,7 @@ class SummaryTests(_PatchMixin, unittest.TestCase):
         self.assertIn("nvidia-uvm missing", summary)
 
 
+@LINUX_ONLY
 class MknodProbeTests(unittest.TestCase):
     def test_probe_returns_bool(self):
         # on this host mknod is blocked, so the honest expectation is False;
@@ -238,6 +244,7 @@ class MknodProbeTests(unittest.TestCase):
             self.assertFalse(gpu.mknod_capable())
 
 
+@LINUX_ONLY
 class SetupGpuTests(unittest.TestCase):
     """launch._setup_gpu logic (mount effects mocked; no real mounts).
 

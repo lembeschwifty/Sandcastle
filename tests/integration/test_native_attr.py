@@ -16,7 +16,7 @@ import os
 import shutil
 import unittest
 
-from tests.helpers import make_workdir, sandbox_run, write_spec
+from tests.helpers import SANDBOX_ONLY, make_workdir, sandbox_run, write_spec
 from sandcastle import notify
 from sandcastle.drivers import DriverError, get_driver
 from sandcastle.spec import Spec
@@ -24,6 +24,7 @@ from sandcastle.spec import Spec
 CURL = shutil.which("curl")
 
 
+@SANDBOX_ONLY
 class AttributionFailFastTests(unittest.TestCase):
     """Incapable host: the driver must refuse attribution specs loudly."""
 

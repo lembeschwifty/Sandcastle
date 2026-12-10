@@ -2,8 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#09090b">
   <title>SandCastle Console</title>
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -26,6 +27,7 @@
     <button data-view="overview" class="active">Dashboard</button>
     <button data-view="spec">Sandbox spec</button>
     <button data-view="run">Run</button>
+    <button data-view="vm">VM</button>
     <button data-view="reports">Reports</button>
     <button data-view="fetch">Fetch gate</button>
   </nav>
@@ -34,6 +36,7 @@
     <section id="overview" class="view"></section>
     <section id="spec" class="view hidden"></section>
     <section id="run" class="view hidden"></section>
+    <section id="vm" class="view hidden"></section>
     <section id="reports" class="view hidden"></section>
     <section id="fetch" class="view hidden"></section>
   </main>

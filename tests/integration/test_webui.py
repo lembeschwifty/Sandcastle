@@ -3,16 +3,23 @@
 A real console server is started on an ephemeral loopback port per test
 class; requests hit the real HTTP layer, auth checks included.
 """
+import base64
 import http.client
 import json
 import os
+import socket
+import sys
+import tempfile
 import threading
 import time
 import unittest
+import unittest.mock as mock
 import urllib.error
 import urllib.request
 
-from tests.helpers import make_workdir, sandbox_run
+from tests.helpers import (SANDBOX_ONLY, make_workdir, sandbox_run,
+                           write_spec)
+from tests.unit.test_vm import FAKE_HYPERVISOR
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -100,6 +107,26 @@ class ConsoleSecurityTests(unittest.TestCase):
                     timeout=10) as resp:
                 self.assertEqual(resp.status, 200, name)
 
+    def test_asset_subresources_served_without_token(self):
+        # Regression: browsers cannot attach ?token= to subresource
+        # requests; app.js/style.css are public repo code, so they must
+        # load without the token or the console renders unstyled.
+        for name in ("app.js", "style.css"):
+            with urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}/{name}", timeout=10) as resp:
+                self.assertEqual(resp.status, 200, name)
+                self.assertGreater(len(resp.read()), 1000, name)  # real content
+
+    def test_page_and_api_still_require_token(self):
+        # the page and API stay gated even though assets are public
+        for path in ("/", "/index.html", "/api/spec", "/api/overview"):
+            try:
+                urllib.request.urlopen(
+                    f"http://127.0.0.1:{self.port}{path}", timeout=10)
+                self.fail(f"expected 403 without token for {path}")
+            except urllib.error.HTTPError as exc:
+                self.assertEqual(exc.code, 403, path)
+
 
 class ConsoleApiTests(unittest.TestCase):
     @classmethod
@@ -150,6 +177,7 @@ class ConsoleApiTests(unittest.TestCase):
                                   body={"cmd": "echo not-a-list"})
         self.assertEqual(status, 400)
 
+    @SANDBOX_ONLY
     def test_run_echo_end_to_end(self):
         status, payload = request(self.port, "/api/run", token=self.token,
                                   method="POST",
@@ -168,6 +196,7 @@ class ConsoleApiTests(unittest.TestCase):
         self.assertEqual(run["returncode"], 0)
         self.assertIn("hello console", run["output"])
 
+    @SANDBOX_ONLY
     def test_report_reflects_real_sandbox_entries(self):
         # generate a real blocked attempt through the real driver
         script = os.path.join(self.workdir, "trynet.py")
@@ -273,6 +302,155 @@ class ConsoleMissingKeyTests(unittest.TestCase):
         status, payload = request(self.port, "/api/spec", token=self.token)
         self.assertEqual(status, 200)
         self.assertEqual(payload["spec"]["version"], 1)
+
+
+def _free_port():
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+class ConsoleVmApiTests(unittest.TestCase):
+    """VM API surface without a hypervisor: shape, auth, fail-fast paths."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workdir = make_workdir()
+        cls.server, cls.port, cls.token = make_server(
+            os.path.join(cls.workdir, "sandcastle.json"))
+        cls.state_dir = tempfile.mkdtemp(prefix="sc-webui-vm-state-")
+
+    def test_vm_routes_require_token(self):
+        for path in ("/api/vm", "/api/vm/console/stream"):
+            status, _ = request(self.port, path)
+            self.assertEqual(status, 403, path)
+        status, _ = request(self.port, "/api/vm/start", method="POST", body={})
+        self.assertEqual(status, 403)
+
+    def test_vm_info_without_section(self):
+        status, payload = request(self.port, "/api/vm", token=self.token)
+        self.assertEqual(status, 200)
+        self.assertFalse(payload["enabled"])
+        self.assertFalse(payload["running"])
+
+    def test_overview_includes_vm(self):
+        status, payload = request(self.port, "/api/overview", token=self.token)
+        self.assertEqual(status, 200)
+        self.assertIn("vm", payload)
+        self.assertFalse(payload["vm"]["enabled"])
+
+    def test_vm_start_without_section_is_clean_400(self):
+        status, payload = request(self.port, "/api/vm/start", token=self.token,
+                                  method="POST", body={})
+        self.assertEqual(status, 400)
+        self.assertFalse(payload["ok"])
+        self.assertIn("vm", payload["error"])
+
+    def test_vm_stop_is_idempotent(self):
+        with mock.patch.dict(os.environ,
+                             {"SANDCASTLE_VM_STATE_DIR": self.state_dir}):
+            status, payload = request(self.port, "/api/vm/stop",
+                                      token=self.token, method="POST", body={})
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["ok"])
+        self.assertFalse(payload["stopped"])
+
+    def test_vm_console_input_validation(self):
+        for bad in ({}, {"text": ""}, {"text": None}, {"text": 42}):
+            status, payload = request(self.port, "/api/vm/console/input",
+                                      token=self.token, method="POST", body=bad)
+            self.assertEqual(status, 400, bad)
+            self.assertFalse(payload["ok"], bad)
+
+    def test_vm_console_stream_without_vm_is_400(self):
+        status, payload = request(self.port, "/api/vm/console/stream",
+                                  token=self.token)
+        self.assertEqual(status, 400)
+
+
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"),
+                     "the console unix socket needs AF_UNIX (Linux hosts)")
+class ConsoleVmLiveTests(unittest.TestCase):
+    """Full VM lifecycle through the web API with a stub hypervisor."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.workdir = make_workdir()
+        with open(os.path.join(cls.workdir, "disk.img"), "wb") as fh:
+            fh.write(b"\0" * 16)
+        cls.ssh_port = _free_port()
+        write_spec(cls.workdir, {"vm": {"enabled": True, "image": "disk.img",
+                                        "network": "user",
+                                        "ssh_port": cls.ssh_port,
+                                        "ssh_user": "agent"}})
+        cls.state_dir = tempfile.mkdtemp(prefix="sc-webui-vm-live-")
+        cls.stub = os.path.join(cls.workdir, "fake_qemu.py")
+        with open(cls.stub, "w", encoding="utf-8") as fh:
+            fh.write(FAKE_HYPERVISOR)
+        cls.server, cls.port, cls.token = make_server(
+            os.path.join(cls.workdir, "sandcastle.json"))
+
+    def _vm_patches(self):
+        return (mock.patch.dict(os.environ,
+                                {"SANDCASTLE_VM_STATE_DIR": self.state_dir}),
+                mock.patch("sandcastle.vm.find_hypervisor",
+                           lambda name, arch=None: [sys.executable, self.stub]),
+                mock.patch("sandcastle.vm.kvm_available",
+                           lambda path="/dev/kvm": False))
+
+    def test_vm_lifecycle_and_console_over_api(self):
+        p_env, p_hv, p_kvm = self._vm_patches()
+        with p_env, p_hv, p_kvm:
+            status, payload = request(self.port, "/api/vm/start",
+                                      token=self.token, method="POST", body={})
+            self.assertEqual(status, 200, payload)
+            self.assertTrue(payload["ok"])
+            self.assertTrue(payload["vm"]["running"])
+
+            # double start fails fast with a clean 400
+            status, payload = request(self.port, "/api/vm/start",
+                                      token=self.token, method="POST", body={})
+            self.assertEqual(status, 400)
+            self.assertIn("already running", payload["error"])
+
+            status, info = request(self.port, "/api/vm", token=self.token)
+            self.assertEqual(status, 200)
+            self.assertTrue(info["running"])
+            self.assertEqual(info["config"]["network"], "user")
+            self.assertIn("agent@127.0.0.1", info["ssh_command"])
+            self.assertIn(str(self.ssh_port), info["ssh_command"])
+
+            # console: SSE stream + input echo through the stub hypervisor
+            conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
+            conn.request("GET", "/api/vm/console/stream?token=" + self.token)
+            resp = conn.getresponse()
+            self.assertEqual(resp.status, 200)
+            self.assertIn("text/event-stream", resp.getheader("Content-Type"))
+            status, _ = request(self.port, "/api/vm/console/input",
+                                token=self.token, method="POST",
+                                body={"text": "hello vm\n"})
+            self.assertEqual(status, 200)
+            seen = b""
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                line = resp.fp.readline()
+                if not line:
+                    break
+                if line.startswith(b"data: "):
+                    seen += base64.b64decode(line[6:].strip())
+                if b"hello vm" in seen:
+                    break
+            conn.close()
+            self.assertIn(b"fake-console> hello vm", seen)
+
+            status, payload = request(self.port, "/api/vm/stop",
+                                      token=self.token, method="POST", body={})
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["stopped"])
+            status, info = request(self.port, "/api/vm", token=self.token)
+            self.assertFalse(info["running"])
 
 
 if __name__ == "__main__":

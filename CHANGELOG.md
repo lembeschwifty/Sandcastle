@@ -4,6 +4,98 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [0.4.0] - 2026-12-07
+
+### Added
+- Opt-in VM boundary (ADR-013): a new `vm` spec section plus a
+  `sandcastle vm start|stop|status|console|ssh` command family. A VM is a
+  real hypervisor-backed guest running ON THE HOST (not inside a sandbox),
+  giving a hardware kernel boundary between guest and host that a user or
+  an agent can log into for interactive testing and analysis — via the
+  serial console (`vm console`, unix socket, Ctrl-] detaches) or via ssh
+  through a loopback-only forward (`vm ssh [-- cmd]`, hostfwd
+  127.0.0.1:port -> guest:22).
+- Spec key `vm` (strictly validated, default off): `enabled`,
+  `hypervisor` (`auto`/`qemu`), `image` (required when enabled; optional
+  `kernel`/`initrd`/`append` for direct kernel boot), `cpus`,
+  `memory_mb`, `network` (`none` default, `user` = QEMU user-mode NAT —
+  guest egress through the host, a documented trust decision), `ssh_port`
+  (only with `network: user`, 1024-65535, checked free before launch),
+  `ssh_user`. Unknown keys, bad ranges, and `ssh_port` without `user`
+  network are rejected fail-fast, like every other spec key.
+- Hypervisor handling mirrors the `unshare` pattern (ADR-002): an external
+  system binary per host arch, looked up on PATH, never a new Python
+  dependency. QEMU is the first entry; a registry makes adding
+  Firecracker/gVisor later a small change. KVM vs TCG is probed per run by
+  opening /dev/kvm read-write (never assumed); startup is fail-closed —
+  the hypervisor must create its console socket or the child is killed
+  and the run exits 2 with the log tail.
+- VM state (pid + full argv, console socket, hypervisor log) lives under
+  `~/.local/state/sandcastle/vm/<sha256(spec path)>` (override:
+  `SANDCASTLE_VM_STATE_DIR`), deliberately OUTSIDE the workdir: the
+  workdir is writable at /work inside sandboxes and a sandboxed workload
+  must never reach the VM console socket or pid state. `vm stop` signals
+  only a pid whose /proc cmdline equals the recorded argv (tamper guard),
+  SIGTERM escalating to SIGKILL, idempotent. No host filesystem sharing
+  with the guest in this version (files move via ssh/scp or the console).
+- `probes` gains two host-side probes, `kvm` and `vm-hypervisor` (16 total;
+  PASS/WARN like the GPU probes, never failing the run; vm specs fail fast
+  with a clean one-line error instead).
+- Exit codes: `vm status` returns 0 running / 1 not running / 2 on error;
+  `vm stop` is 0 when there is nothing to stop and 1 if it refused to
+  signal a mismatched pid.
+- Tests: 34 new (vm unit tests drive the full lifecycle against a stub
+  hypervisor process — start/status/stop, double-start, port-in-use,
+  tamper refusal, SIGTERM->SIGKILL escalation, console pump, argv
+  construction; spec validation; CLI integration paths; a live-boot test
+  that skips honestly unless SANDCASTLE_TEST_VM_IMAGE is set).
+- Console (`sandcastle ui`): new **VM** view — start/stop/status card, the
+  ssh command, and a live serial-console panel (SSE base64 stream for
+  output, POSTed text for input, Ctrl-C/Detach buttons) backed by a
+  shared server-side console session; the dashboard gains a VM card and
+  quick action. All endpoints keep the existing token + Host-header
+  posture; start/stop go through the same `sandcastle.vm` code path as
+  the CLI. The spec editor preserves an existing `vm` section as-is when
+  saving. New web API tests cover auth, fail-fast 400s, and (on hosts
+  with AF_UNIX) the full start → console echo → stop lifecycle against a
+  stub hypervisor.
+- Portability (packaging milestone 1, docs/packaging-plan.md): the package
+  now IMPORTS on Windows and other non-Linux hosts — the Linux-only stdlib
+  imports (`fcntl`, `resource`) are guarded and the raw-libc `ctypes`
+  bindings in seccomp/mounts load lazily on first use (raising a clean
+  `OSError(ENOSYS)` where the syscalls cannot exist). The CLI, `ui`,
+  `probes`, `vm`, `fetch`/`verify-cache`/`report` all run on Windows;
+  `run`/`shell` fail fast with the existing clean "No verified driver"
+  error (exit 2). The full test suite runs green on Windows (260 tests;
+  Linux-only tests skip with a stated reason via SANDBOX_ONLY/LINUX_ONLY in
+  tests/helpers.py); new tests/unit/test_portability.py locks the contract.
+- Console is now mobile-friendly (320–414px phones, touch): no horizontal
+  page scroll (wrapping chips/lists/tables, full-width command rows,
+  header wraps), 44px tap targets and touch-action on coarse pointers,
+  16px inputs on touch (no iOS focus-zoom), sticky nav, hover effects
+  gated to hover-capable pointers, safe-area insets, AA-passing contrast,
+  and the VM serial console resyncs on SSE reconnect (onopen clear),
+  decodes multibyte output stream-safely (TextDecoder), autoscrolls only
+  near the bottom, and sends input via a form submit (IME-safe Enter).
+  Run output autoscrolls; Enter runs the command. Reviewed by a dedicated
+  audit pass (16 findings, all fixed and re-verified).
+
+### Fixed
+- Console: the page rendered unstyled with dead JS in a real browser —
+  subresource requests for `/style.css`/`/app.js` cannot carry the
+  `?token=` query, and the server token-gated every request, so both
+  returned 403. The asset subresources (public repo code, no secrets)
+  are now exempt from the token requirement but still Host-header
+  checked; the page (`/`, `/index.html`) and every API call remain
+  token-gated (ADR-009 posture unchanged). Regression tests cover both
+  directions.
+
+### Known limitations
+- Live VM boots are verified only by the opt-in integration test: the
+  build host has no hypervisor/KVM/guest image. Everything else is
+  unit-tested; the guest image must provide a serial-console login and,
+  for `vm ssh`, an ssh server with your key.
+
 ## [0.3.0] - 2026-11-29
 
 ### Added

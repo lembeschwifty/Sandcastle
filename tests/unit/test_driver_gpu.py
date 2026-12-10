@@ -12,7 +12,7 @@ from sandcastle import gpu
 from sandcastle.drivers import DriverError, NS_FLAGS, plan_gpu
 from sandcastle.spec import Spec, SpecError
 
-from tests.helpers import SPEC_TEMPLATE
+from tests.helpers import LINUX_ONLY, SPEC_TEMPLATE
 
 
 def make_spec(gpu_value=None, workdir="/tmp"):
@@ -114,6 +114,7 @@ class SpecGpuValidationTests(unittest.TestCase):
         self.assertNotIn("gpu", SPEC_TEMPLATE)
 
 
+@LINUX_ONLY
 class PlanGpuTests(unittest.TestCase):
     """Flag selection and fail-fast host validation (probes mocked)."""
 

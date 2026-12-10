@@ -67,8 +67,9 @@ document.querySelectorAll("#nav button").forEach((btn) => {
     views[btn.dataset.view].classList.remove("hidden");
     const loaders = {
       overview: loadOverview, spec: loadSpec,
-      reports: loadReports, run: null, fetch: null,
+      reports: loadReports, run: null, fetch: null, vm: loadVm,
     };
+    if (btn.dataset.view !== "vm") vmStopLive();
     if (loaders[btn.dataset.view]) loaders[btn.dataset.view]();
   });
 });
@@ -96,12 +97,17 @@ async function loadOverview() {
   const strict = d.network && d.network.strict;
   const gpuOn = ["amd", "nvidia"].filter((v) => vendorProfile(d.spec, v))
     .map((v) => v.toUpperCase() + " · " + vendorProfile(d.spec, v));
+  const vm = d.vm || { enabled: false, running: false };
+  const vmNote = !vm.enabled ? "opt-in 'vm' spec section (ADR-013)"
+    : (vm.running
+      ? "pid " + vm.pid + " · kvm " + (vm.kvm ? "on" : "off") + " · ADR-013"
+      : "enabled, not running");
 
   let probeRows = "";
   if (probesState.status === "running") {
     probeRows = '<p class="small">Probing host capabilities…</p>';
   } else {
-    probeRows = '<table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
+    probeRows = '<div class="table-wrap"><table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
       probes.map((p) => {
         const cls = p.status === "PASS" ? "pass"
           : (p.status === "FAIL" ? "blocked" : "degraded");
@@ -110,7 +116,7 @@ async function loadOverview() {
         "<td><span class='badge " + cls +
         "'>" + esc(p.status) + "</span></td></tr>";
       }).join("") +
-      "</tbody></table>";
+      "</tbody></table></div>";
   }
 
   const runs = d.runs || [];
@@ -134,11 +140,16 @@ async function loadOverview() {
           : "opt-in per spec (AMD/NVIDIA compute/graphics)") + "</div></div>" +
       '<div class="card"><h2>Session runs</h2><div class="big">' + runs.length + "</div>" +
         '<div class="note">this console session</div></div>' +
+      '<div class="card"><h2>Virtual machine</h2><div class="big ' +
+        (vm.running ? "emerald" : "") + '">' +
+        (!vm.enabled ? "off" : (vm.running ? "running" : "stopped")) + "</div>" +
+        '<div class="note">' + esc(vmNote) + "</div></div>" +
     "</div>" +
     '<div class="grid2" style="margin-top:12px">' +
       '<div class="card"><h2>Probes (' + probes.length + ")</h2>" + probeRows + "</div>" +
       '<div><div class="card"><h2>Quick actions</h2>' +
         '<button class="action" data-goto="run">Run something in a sandbox <span>&rarr;</span></button>' +
+        '<button class="action" data-goto="vm">Open the virtual machine <span>&rarr;</span></button>' +
         '<button class="action" data-goto="fetch">Fetch a dependency through the gate <span>&rarr;</span></button>' +
         '<button class="action" data-goto="spec">Edit the sandbox spec <span>&rarr;</span></button>' +
         '<button class="action" id="reprobes">Re-run probes <span>&#8635;</span></button>' +
@@ -185,7 +196,7 @@ async function loadSpec() {
           '<option value="off"' + (net.mode !== "loopback" ? " selected" : "") + '>off — fully air-gapped (default)</option>' +
           '<option value="loopback"' + (net.mode === "loopback" ? " selected" : "") + '>loopback — 127.x only</option>' +
         '</select><div class="small" id="mode-note"></div></div>' +
-        '<div class="field"><label><input type="checkbox" id="f-strict" style="width:auto;margin-right:6px"' +
+        '<div class="field"><label><input type="checkbox" id="f-strict" style="margin-right:6px"' +
         (net.strict ? " checked" : "") + '>Strict mode — any blocked attempt fails the run (exit 78)</label></div>' +
         ["amd", "nvidia"].map((v) => {
           const p = vendorProfile(spec, v) || "compute";
@@ -193,7 +204,7 @@ async function loadSpec() {
             ? "compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)"
             : "compute — CUDA/OpenCL (/dev/nvidiactl + nvidia[0-9]* + nvidia-uvm)";
           const fullDesc = v === "amd" ? "/dev/dri/card*" : "/dev/nvidia-modeset";
-          return '<div class="field"><label><input type="checkbox" id="f-gpu-' + v + '" style="width:auto;margin-right:6px"' +
+          return '<div class="field"><label><input type="checkbox" id="f-gpu-' + v + '" style="margin-right:6px"' +
           (vendorProfile(spec, v) ? " checked" : "") + '>' +
           (v === "amd" ? "AMD GPU passthrough — opt-in (ADR-010)" : "NVIDIA GPU passthrough — opt-in (ADR-012)") +
           '</label><select id="f-gpu-' + v + '-profile" style="margin-top:6px">' +
@@ -203,9 +214,14 @@ async function loadSpec() {
           '</select></div>';
         }).join("") +
         '<div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when a vendor has no GPU present.</div>' +
-        '<div class="field"><label><input type="checkbox" id="f-attr-native" style="width:auto;margin-right:6px"' +
+        '<div class="field"><label><input type="checkbox" id="f-attr-native" style="margin-right:6px"' +
         (spec && spec.attribution && spec.attribution.native ? " checked" : "") + '>Native-code attribution — opt-in (ADR-011)</label>' +
         '<div class="small">Default off. Blocked socket() calls are attributed to the exact native executable (seccomp user-notify, deny-only) before being denied with EPERM. Requires kernel &ge; 5.0; the user-notif probe checks this host.</div></div>' +
+        (spec.vm
+          ? '<div class="field"><label>Virtual machine (vm section, ADR-013)</label>' +
+            '<div class="small">Present and preserved as-is when saving from this editor — edit it in sandcastle.json. ' +
+            'Manage it live on the <a href="#" id="goto-vm">VM</a> view.</div></div>'
+          : '<div class="small">No vm section. Add one to sandcastle.json to enable the opt-in VM boundary (ADR-013).</div>') +
         '<div class="field"><label>Limits</label><div class="row">' +
           [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
            ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>
@@ -265,6 +281,9 @@ async function loadSpec() {
     if (fields.attrNative.checked) {
       next.attribution = { native: true };
     }
+    // the vm section (ADR-013) has no form fields here; preserve it as-is
+    // so saving from this editor never silently drops it
+    if (spec.vm) next.vm = spec.vm;
     return next;
   }
 
@@ -289,6 +308,11 @@ async function loadSpec() {
       flash(fields.result, "error", "<strong>Rejected:</strong> " + esc(r.data.error || "invalid spec"));
     }
   });
+  const gotoVm = view.querySelector("#goto-vm");
+  if (gotoVm) gotoVm.addEventListener("click", (e) => {
+    e.preventDefault();
+    document.querySelector('#nav button[data-view="vm"]').click();
+  });
 }
 
 /* ---- run --------------------------------------------------------------------- */
@@ -308,7 +332,7 @@ function initRun() {
     "<h1>Run console</h1>" +
     '<p class="hint">Launch a command inside the locked-down sandbox; the same CLI path as <code>sandcastle run</code>.</p>' +
     '<div class="card">' +
-      '<div class="row"><input id="run-cmd" class="mono" style="flex:1;min-width:220px" ' +
+      '<div class="row"><input id="run-cmd" class="mono" style="flex:1;min-width:0" ' +
       'placeholder="your command" value="echo hello world" aria-label="Command to run">' +
       '<button class="primary" id="run-start">Run in sandbox</button></div>' +
       '<div class="chips" id="run-presets">' +
@@ -330,6 +354,14 @@ function initRun() {
   }));
   cmdEl.addEventListener("input", () =>
     view.querySelectorAll(".chip").forEach((c) => c.classList.remove("active")));
+  // Enter runs the command (mobile keyboards send "Go"/"Unidentified" too —
+  // the Send/Run button is the fallback, this just makes Enter work)
+  cmdEl.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      view.querySelector("#run-start").click();
+    }
+  });
 
   view.querySelector("#run-start").addEventListener("click", async () => {
     const cmd = splitArgs(cmdEl.value);
@@ -347,6 +379,7 @@ function initRun() {
     pollTimer = setInterval(async () => {
       const r = await api("/api/runs/" + id);
       out.innerHTML = esc(r.data.output || "");
+      out.scrollTop = out.scrollHeight;  // keep the newest output in view
       if (r.data.status === "done") {
         clearInterval(pollTimer);
         const code = r.data.returncode;
@@ -390,8 +423,8 @@ async function loadReports() {
       '<div class="row">' + kinds + "</div>" +
       '<div class="small" style="margin-top:8px">targets: ' +
       esc((s.targets || []).slice(0, 10).join(", ") || "—") + "</div>" +
-      '<table style="margin-top:12px"><thead><tr><th>Origin</th><th>Attempts</th></tr></thead><tbody>' +
-      origins + "</tbody></table></div>" +
+      '<div class="table-wrap"><table style="margin-top:12px"><thead><tr><th>Origin</th><th>Attempts</th></tr></thead><tbody>' +
+      origins + "</tbody></table></div></div>" +
       '<div class="card"><h2>Scrutiny alternatives to evaluate</h2><div class="scratch"><ol>' +
       advice.map((a) => "<li>" + esc(a) + "</li>").join("") +
       "</ol></div><p class='small'>The full record lives in the workdir as network-attempts.jsonl — machine-readable for the League.</p></div>" +
@@ -458,6 +491,193 @@ function initFetch() {
   });
 }
 
+/* ---- vm view (ADR-013) ------------------------------------------------------------ */
+let vmPollTimer = null;
+let vmStream = null;
+
+function vmStopLive() {
+  if (vmPollTimer) { clearInterval(vmPollTimer); vmPollTimer = null; }
+  if (vmStream) { vmStream.close(); vmStream = null; }
+}
+
+function initVm() {
+  const view = views.vm;
+  view.innerHTML =
+    "<h1>Virtual machine</h1>" +
+    '<p class="hint">The opt-in VM boundary (ADR-013): a hypervisor-backed guest on this host, ' +
+    "logged into via the serial console below or via ssh. Same code path as <code>sandcastle vm</code>.</p>" +
+    '<div class="grid2">' +
+      '<div class="card"><h2>Status</h2>' +
+        '<div class="row"><span class="badge" id="vm-badge">…</span>' +
+        '<button class="primary" id="vm-start">Start VM</button>' +
+        '<button class="ghost" id="vm-stop">Stop VM</button></div>' +
+        '<div class="small" id="vm-detail" style="margin-top:8px">loading…</div>' +
+        '<div class="small" id="vm-ssh" style="margin-top:6px"></div>' +
+        '<div id="vm-action-result"></div>' +
+      "</div>" +
+      '<div class="card"><h2>Console</h2>' +
+        '<pre class="console" id="vm-out">Attach to see the guest serial console (its login prompt).</pre>' +
+        // form submit: works with Enter on every mobile keyboard (incl. IME "Go")
+        '<form id="vm-form" style="display:flex;gap:8px;margin-top:8px">' +
+          '<input id="vm-in" class="mono" style="flex:1;min-width:0" placeholder="type here, Enter sends" aria-label="Console input" autocomplete="off">' +
+          '<button class="ghost" id="vm-send" type="submit">Send</button>' +
+        "</form>" +
+        '<div class="row" style="margin-top:8px">' +
+          '<button class="ghost" id="vm-ctrlc" title="send SIGINT (0x03)">Ctrl-C</button>' +
+          '<button class="ghost" id="vm-attach">Attach</button>' +
+          '<button class="ghost" id="vm-detach">Detach</button>' +
+        "</div>" +
+        '<div class="small">Attach opens a live stream of the serial console; Detach closes it. ' +
+        "For ssh instead: <span class='mono' id='vm-ssh-cmd'></span></div>" +
+      "</div>" +
+    "</div>";
+
+  const out = view.querySelector("#vm-out");
+  const inEl = view.querySelector("#vm-in");
+  const badge = view.querySelector("#vm-badge");
+  const detail = view.querySelector("#vm-detail");
+  const sshLine = view.querySelector("#vm-ssh");
+  const sshCmd = view.querySelector("#vm-ssh-cmd");
+  const result = view.querySelector("#vm-action-result");
+  const startBtn = view.querySelector("#vm-start");
+  const stopBtn = view.querySelector("#vm-stop");
+
+  async function sendInput(text) {
+    const r = await api("/api/vm/console/input", "POST", { text: text });
+    if (!r.data.ok) flash(result, "error", esc(r.data.error || "input failed"));
+  }
+
+  view.querySelector("#vm-form").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (inEl.value) { sendInput(inEl.value + "\n"); inEl.value = ""; }
+  });
+  // the virtual keyboard covers the output; bring the input into view on focus
+  inEl.addEventListener("focus", () => {
+    setTimeout(() => inEl.scrollIntoView({ block: "end" }), 250);
+  });
+  view.querySelector("#vm-ctrlc").addEventListener("click", () => sendInput("\x03"));
+
+  const dec = new TextDecoder("utf-8");  // multibyte-safe across SSE chunks
+  let pending = "";
+  view.querySelector("#vm-attach").addEventListener("click", () => {
+    if (vmStream) return;
+    out.textContent = "";
+    vmStream = new EventSource("/api/vm/console/stream?token=" + encodeURIComponent(token));
+    // the server resends the whole buffer from offset 0 on every (re)connect —
+    // clearing on open makes a mobile reconnect resync instead of duplicating
+    vmStream.onopen = () => { out.textContent = ""; };
+    vmStream.onmessage = (e) => {
+      const bytes = Uint8Array.from(atob(e.data), (c) => c.charCodeAt(0));
+      pending += dec.decode(bytes, { stream: true });
+      requestAnimationFrame(() => {
+        out.textContent += pending;
+        pending = "";
+        // autoscroll only while the user is near the bottom (don't fight scroll-up)
+        if (out.scrollTop + out.clientHeight >= out.scrollHeight - 48) {
+          out.scrollTop = out.scrollHeight;
+        }
+      });
+    };
+    vmStream.addEventListener("closed", () => {
+      out.textContent += "\n[console closed — the VM stopped or the session was detached]\n";
+    });
+    vmStream.onerror = () => { /* EventSource auto-reconnects; onopen resyncs */ };
+  });
+  view.querySelector("#vm-detach").addEventListener("click", async () => {
+    if (vmStream) { vmStream.close(); vmStream = null; }
+    await api("/api/vm/console/detach", "POST", {});
+    out.textContent += "\n[detached]\n";
+  });
+
+  startBtn.addEventListener("click", async () => {
+    startBtn.disabled = true;
+    flash(result, "warn", "Starting the VM (hypervisor boot can take a moment)…");
+    const r = await api("/api/vm/start", "POST", {});
+    if (r.data.ok) {
+      flash(result, "ok", "VM started.");
+    } else {
+      flash(result, "error", "<strong>Start failed:</strong> " + esc(r.data.error || "unknown error"));
+    }
+    startBtn.disabled = false;
+    updateVmStatus();
+  });
+  stopBtn.addEventListener("click", async () => {
+    stopBtn.disabled = true;
+    const r = await api("/api/vm/stop", "POST", {});
+    if (r.data.ok) {
+      flash(result, r.data.refused ? "error" : "ok", esc(r.data.note || "stopped"));
+    } else {
+      flash(result, "error", "<strong>Stop failed:</strong> " + esc(r.data.error || "unknown error"));
+    }
+    stopBtn.disabled = false;
+    if (vmStream) { vmStream.close(); vmStream = null; }
+    updateVmStatus();
+  });
+
+  view._updateVmStatus = updateVmStatus;
+  updateVmStatus();
+}
+
+async function updateVmStatus() {
+  const view = views.vm;
+  if (!view._updateVmStatus) return;
+  let d;
+  try {
+    const r = await api("/api/vm");
+    d = r.data;
+  } catch (e) { return; }
+  const badge = view.querySelector("#vm-badge");
+  const detail = view.querySelector("#vm-detail");
+  const sshLine = view.querySelector("#vm-ssh");
+  const sshCmd = view.querySelector("#vm-ssh-cmd");
+  const startBtn = view.querySelector("#vm-start");
+  const stopBtn = view.querySelector("#vm-stop");
+  if (!d.enabled) {
+    badge.className = "badge";
+    badge.textContent = "off";
+    detail.textContent = d.note || "no vm section";
+    sshLine.textContent = "";
+    sshCmd.textContent = "";
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    return;
+  }
+  if (d.running) {
+    badge.className = "badge pass";
+    badge.textContent = "running";
+    const cfg = d.config || {};
+    detail.textContent = "pid " + d.pid + " · " + (d.binary || "") +
+      " · kvm " + (d.kvm ? "on" : "off (TCG)") +
+      " · " + (cfg.cpus || "?") + " cpu(s), " + (cfg.memory_mb || "?") + " MiB" +
+      " · network " + (cfg.network || "none") +
+      (d.uptime_s != null ? " · up " + Math.round(d.uptime_s) + "s" : "");
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+  } else {
+    badge.className = "badge amber";
+    badge.textContent = "stopped";
+    detail.textContent = "enabled, not running";
+    startBtn.disabled = false;
+    stopBtn.disabled = true;
+  }
+  if (d.ssh_command) {
+    sshLine.innerHTML = "log in over ssh: <span class='mono'>" + esc(d.ssh_command) + "</span>";
+    sshCmd.textContent = d.ssh_command;
+  } else {
+    sshLine.textContent = "no ssh forward (needs vm.network \"user\" + vm.ssh_port) — use the console";
+    sshCmd.textContent = "";
+  }
+}
+
+async function loadVm() {
+  updateVmStatus();
+  if (!vmPollTimer) {
+    vmPollTimer = setInterval(() => {
+      if (!views.vm.classList.contains("hidden")) updateVmStatus();
+    }, 2500);
+  }
+}
+
 /* ---- boot -------------------------------------------------------------------------- */
 document.getElementById("version-badge").textContent = "v" + (token ? "" : "");
 loadOverview().then(() => {
@@ -468,3 +688,4 @@ loadOverview().then(() => {
 });
 initRun();
 initFetch();
+initVm();

@@ -16,15 +16,46 @@ MS_PRIVATE = 1 << 18
 MS_SLAVE = 1 << 19
 MS_DETACH = 2
 
-_libc = ctypes.CDLL(None, use_errno=True)
-_libc.mount.restype = ctypes.c_int
-_libc.mount.argtypes = [
-    ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
-    ctypes.c_ulong, ctypes.c_void_p,
-]
-_libc.umount2.restype = ctypes.c_int
-_libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
-_libc.syscall.restype = ctypes.c_long
+_libc = None
+_pivot_root = None
+_SYSCALL_PIVOT_ROOT = None
+
+
+def _libc_handle():
+    """Load libc and bind the used symbols lazily, on first use.
+
+    ``ctypes.CDLL(None)`` fails at import time on Windows; the mount paths
+    are Linux-only at runtime, so lazy loading keeps this module importable
+    everywhere (packaging plan: docs/packaging-plan.md).
+    """
+    global _libc, _pivot_root, _SYSCALL_PIVOT_ROOT
+    if _libc is None:
+        import os as _os
+        if _os.name != "posix":
+            import errno as _errno
+            raise OSError(_errno.ENOSYS,
+                          "mount(2)/pivot_root(2) are Linux-only; "
+                          "this host cannot run sandboxes")
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mount.restype = ctypes.c_int
+        libc.mount.argtypes = [
+            ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.c_ulong, ctypes.c_void_p,
+        ]
+        libc.umount2.restype = ctypes.c_int
+        libc.umount2.argtypes = [ctypes.c_char_p, ctypes.c_int]
+        libc.syscall.restype = ctypes.c_long
+        try:
+            pr = libc.pivot_root
+            pr.restype = ctypes.c_int
+            pr.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
+            _pivot_root = pr
+            _SYSCALL_PIVOT_ROOT = None  # symbol available
+        except AttributeError:  # pragma: no cover - glibc exports it normally
+            _pivot_root = None
+            _SYSCALL_PIVOT_ROOT = 155
+        _libc = libc
+    return _libc
 
 # mount_setattr(2), kernel 5.1+: the only way to make a bind mount with
 # submounts read-only as a whole. Without it, read-only isolation of
@@ -49,25 +80,14 @@ class _MountAttr(ctypes.Structure):
 def set_readonly_recursive(target: str) -> None:
     """Recursively mark the mount at target (and all children) read-only."""
     attr = _MountAttr(MOUNT_ATTR_RDONLY, 0, 0, 0)
-    rc = _libc.syscall(ctypes.c_long(SYS_MOUNT_SETATTR),
-                       ctypes.c_int(AT_FDCWD), _p(target),
-                       ctypes.c_uint(AT_RECURSIVE), ctypes.byref(attr),
-                       ctypes.sizeof(attr))
+    rc = _libc_handle().syscall(ctypes.c_long(SYS_MOUNT_SETATTR),
+                                ctypes.c_int(AT_FDCWD), _p(target),
+                                ctypes.c_uint(AT_RECURSIVE), ctypes.byref(attr),
+                                ctypes.sizeof(attr))
     if rc != 0:
         raise OSError(ctypes.get_errno(),
                       f"mount_setattr(AT_RECURSIVE, RDONLY) on {target!r} failed; "
                       f"host kernel needs Linux 5.1+ for verified read-only isolation")
-
-try:
-    _libc.pivot_root
-    _pivot_root = _libc.pivot_root
-    _pivot_root.restype = ctypes.c_int
-    _pivot_root.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    _SYSCALL_PIVOT_ROOT = None  # symbol available
-except AttributeError:  # pragma: no cover - glibc exports it normally
-    _pivot_root = None
-    _SYSCALL_PIVOT_ROOT = 155
-
 
 def _p(value):
     if value is None:
@@ -78,23 +98,24 @@ def _p(value):
 
 
 def mount(source, target, fstype=None, flags=0, data=None) -> None:
-    rc = _libc.mount(_p(source), _p(target), _p(fstype), flags, _p(data))
+    rc = _libc_handle().mount(_p(source), _p(target), _p(fstype), flags,
+                              _p(data))
     if rc != 0:
         raise OSError(ctypes.get_errno(), f"mount({source!r} -> {target!r})")
 
 
 def umount2(target, flags=MS_DETACH) -> None:
-    rc = _libc.umount2(_p(target), flags)
+    rc = _libc_handle().umount2(_p(target), flags)
     if rc != 0:
         raise OSError(ctypes.get_errno(), f"umount2({target!r})")
 
 
 def pivot_root(new_root: str, put_old: str) -> None:
+    libc = _libc_handle()
     if _pivot_root is not None:
         rc = _pivot_root(_p(new_root), _p(put_old))
     else:  # pragma: no cover
-        _libc.syscall.restype = ctypes.c_long
-        rc = _libc.syscall(_SYSCALL_PIVOT_ROOT, _p(new_root), _p(put_old))
+        rc = libc.syscall(_SYSCALL_PIVOT_ROOT, _p(new_root), _p(put_old))
     if rc != 0:
         raise OSError(ctypes.get_errno(), f"pivot_root({new_root!r}, {put_old!r})")
 

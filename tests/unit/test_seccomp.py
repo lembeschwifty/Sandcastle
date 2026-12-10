@@ -1,9 +1,13 @@
 """Unit tests for the seccomp-BPF builder (program shape only; enforcement
 is exercised for real by the integration suite inside actual sandboxes)."""
+import platform
 import struct
 import unittest
 
 from sandcastle import seccomp
+
+X86_64_ONLY = unittest.skipUnless(
+    platform.machine() == "x86_64", "the BPF builder is x86_64-only")
 
 
 def ret_codes(prog: bytes) -> set:
@@ -16,6 +20,7 @@ def ret_codes(prog: bytes) -> set:
     return codes
 
 
+@X86_64_ONLY
 class SeccompBuilderTests(unittest.TestCase):
     def test_canonical_x86_64_syscall_numbers(self):
         # spot-check against arch/x86/entry/syscalls/syscall_64.tbl

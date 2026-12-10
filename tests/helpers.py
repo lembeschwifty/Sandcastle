@@ -10,12 +10,33 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import subprocess
 import sys
 import tempfile
+import unittest
 import zipfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# Tests that need real Linux primitives (user namespaces, seccomp, /dev,
+# /proc) skip honestly on other hosts instead of failing (packaging plan:
+# the suite must run green on Windows too — docs/packaging-plan.md).
+IS_LINUX = platform.system() == "Linux"
+LINUX_ONLY = unittest.skipUnless(
+    IS_LINUX, "needs a Linux host (user namespaces / seccomp / real /dev, /proc)")
+
+
+def linux_sandbox_available() -> bool:
+    if not IS_LINUX:
+        return False
+    import shutil
+    return shutil.which("unshare") is not None
+
+
+SANDBOX_ONLY = unittest.skipUnless(
+    linux_sandbox_available(),
+    "needs a Linux host with util-linux unshare (the real sandbox driver)")
 
 SPEC_TEMPLATE = {
     "version": 1,

@@ -21,6 +21,19 @@ MOUNT_MODES = ("ro", "rw")
 GPU_VENDORS = ("amd", "nvidia")
 GPU_PROFILES = ("compute", "full")
 
+# VM boundary (ADR-013): an opt-in, hypervisor-backed loginable VM per
+# spec. Hypervisor and network-mode names live here (not in vm.py) so
+# spec validation never imports runtime modules.
+VM_HYPERVISORS = ("auto", "qemu")
+VM_NETWORK_MODES = ("none", "user")
+VM_KEYS = (
+    "enabled", "hypervisor", "image", "kernel", "initrd", "append",
+    "cpus", "memory_mb", "network", "ssh_port", "ssh_user",
+)
+VM_CPU_RANGE = (1, 64)
+VM_MEMORY_MB_RANGE = (128, 262144)  # 128 MiB .. 256 GiB
+VM_PORT_RANGE = (1024, 65535)
+
 # Mount targets the sandbox builds itself; spec mounts must not shadow
 # them (would break pivot_root, the fresh /proc, /dev, /tmp, /work, or
 # the cache mount).
@@ -125,6 +138,33 @@ class Spec:
         return profiles
 
     @property
+    def vm_config(self) -> "dict | None":
+        """Normalized VM config with absolute host paths, or None when off.
+
+        Opt-in per spec (ADR-013), default off: the key absent or
+        ``enabled: false`` means no VM. Image/kernel/initrd are resolved
+        against the spec's directory so relative paths survive the
+        absolutization the driver applies to run specs.
+        """
+        vm = self.raw.get("vm")
+        if not isinstance(vm, dict) or not vm.get("enabled", False):
+            return None
+        cfg = {
+            "hypervisor": vm.get("hypervisor", "auto"),
+            "image": self._resolve_host_path(vm["image"]),
+            "cpus": vm.get("cpus", 2),
+            "memory_mb": vm.get("memory_mb", 2048),
+            "network": vm.get("network", "none"),
+        }
+        for key in ("kernel", "initrd"):
+            if key in vm:
+                cfg[key] = self._resolve_host_path(vm[key])
+        for key in ("append", "ssh_port", "ssh_user"):
+            if key in vm:
+                cfg[key] = vm[key]
+        return cfg
+
+    @property
     def attribution_native(self) -> bool:
         """Opt-in native-code attribution via seccomp user-notify (ADR-011).
 
@@ -148,7 +188,7 @@ class Spec:
             raise SpecError("spec must be a JSON object")
         allowed = {
             "version", "workdir", "network", "filesystem", "limits",
-            "env", "offline", "gpu", "attribution",
+            "env", "offline", "gpu", "attribution", "vm",
         }
         unknown = set(self.raw) - allowed
         if unknown:
@@ -275,3 +315,86 @@ class Spec:
         native = attribution.get("native")
         if native is not None and not isinstance(native, bool):
             raise SpecError("attribution.native must be a boolean")
+
+        # -- VM boundary (ADR-013): opt-in, strict, default off --
+        vm = self.raw.get("vm", {})
+        if not isinstance(vm, dict):
+            raise SpecError("vm must be an object")
+        unknown_vm = set(vm) - set(VM_KEYS)
+        if unknown_vm:
+            raise SpecError(f"unknown vm key(s): {', '.join(sorted(unknown_vm))}")
+        enabled = vm.get("enabled", False)
+        if not isinstance(enabled, bool):
+            raise SpecError("vm.enabled must be a boolean")
+        if not enabled:
+            extra = set(vm) - {"enabled"}
+            if extra:
+                raise SpecError(
+                    "vm: only 'enabled' may be set while the VM is disabled "
+                    f"(got: {', '.join(sorted(extra))})")
+        else:
+            self._validate_vm_enabled(vm)
+
+    # -- vm helpers ---------------------------------------------------------
+
+    def _resolve_host_path(self, value: str) -> str:
+        if os.path.isabs(value):
+            return value
+        return os.path.abspath(os.path.join(self.base_dir, value))
+
+    def _validate_vm_enabled(self, vm: dict) -> None:
+        """Validate an enabled vm section (ADR-013); fail fast on typos."""
+        if "image" not in vm:
+            raise SpecError("vm.image is required when vm.enabled is true")
+
+        def need_file(key: str) -> None:
+            value = vm.get(key)
+            if not isinstance(value, str) or not value:
+                raise SpecError(f"vm.{key} must be a non-empty string")
+            if not os.path.isfile(self._resolve_host_path(value)):
+                raise SpecError(
+                    f"vm.{key} does not exist or is not a file: {value}")
+
+        need_file("image")
+        for key in ("kernel", "initrd"):
+            if key in vm:
+                need_file(key)
+        if "append" in vm and (not isinstance(vm["append"], str)
+                               or not vm["append"]):
+            raise SpecError("vm.append must be a non-empty string")
+
+        hypervisor = vm.get("hypervisor", "auto")
+        if hypervisor not in VM_HYPERVISORS:
+            raise SpecError(f"vm.hypervisor must be one of {VM_HYPERVISORS}")
+
+        cpus = vm.get("cpus", 2)
+        if (isinstance(cpus, bool) or not isinstance(cpus, int)
+                or not VM_CPU_RANGE[0] <= cpus <= VM_CPU_RANGE[1]):
+            raise SpecError(f"vm.cpus must be an integer in {VM_CPU_RANGE}")
+
+        memory = vm.get("memory_mb", 2048)
+        if (isinstance(memory, bool) or not isinstance(memory, int)
+                or not VM_MEMORY_MB_RANGE[0] <= memory <= VM_MEMORY_MB_RANGE[1]):
+            raise SpecError(
+                f"vm.memory_mb must be an integer in {VM_MEMORY_MB_RANGE}")
+
+        network = vm.get("network", "none")
+        if network not in VM_NETWORK_MODES:
+            raise SpecError(f"vm.network must be one of {VM_NETWORK_MODES}")
+
+        if "ssh_port" in vm:
+            if network != "user":
+                raise SpecError(
+                    'vm.ssh_port requires vm.network "user" (the loopback '
+                    "port forward only exists in user-mode networking)")
+            port = vm["ssh_port"]
+            if (isinstance(port, bool) or not isinstance(port, int)
+                    or not VM_PORT_RANGE[0] <= port <= VM_PORT_RANGE[1]):
+                raise SpecError(f"vm.ssh_port must be an integer in {VM_PORT_RANGE}")
+
+        if "ssh_user" in vm:
+            user = vm["ssh_user"]
+            if (not isinstance(user, str) or not user
+                    or any(c.isspace() or ord(c) < 32 for c in user)):
+                raise SpecError(
+                    "vm.ssh_user must be a non-empty string without whitespace")

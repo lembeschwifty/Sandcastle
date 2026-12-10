@@ -21,9 +21,15 @@ Sequence (each step is a lockdown layer; failure is fatal, never silent):
 """
 from __future__ import annotations
 
-import fcntl
+try:
+    import fcntl
+except ImportError:  # non-Linux: stage-2 only ever runs inside namespaces
+    fcntl = None
 import os
-import resource
+try:
+    import resource
+except ImportError:  # non-Linux: rlimits are applied on Linux only
+    resource = None
 import shutil
 import socket
 import stat

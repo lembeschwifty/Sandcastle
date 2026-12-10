@@ -64,10 +64,12 @@ so tampering is detectable.
 
 | Command | What it does |
 |---|---|
-| `probes` | check the host can run sandboxes (14 checks) |
+| `probes` | check the host can run sandboxes (16 checks) |
 | `init` | write a starter `sandcastle.json` |
 | `run -- <cmd>` | run a command inside the sandbox |
 | `shell` | open an interactive shell inside the sandbox |
+| `vm start/status/stop` | manage the opt-in virtual machine (see below) |
+| `vm console` / `vm ssh` | log into the VM: serial console, or ssh via loopback |
 | `ui` | launch the local web dashboard (loopback only) |
 | `fetch` | download a dependency, with your approval recorded |
 | `verify-cache` | re-check the dependency cache against its manifest |
@@ -78,9 +80,14 @@ pre-approved · `78` strict mode saw a network attempt.
 
 ## The web dashboard (`sandcastle ui`)
 
-The same five jobs as the CLI, in your browser: probe status, editing
+The same jobs as the CLI, in your browser: probe status, editing
 the spec (validated before saving), running commands through the exact
-CLI code path, reading the report, and managing the dependency gate.
+CLI code path, reading the report, managing the dependency gate, and
+managing the opt-in VM (ADR-013): a **VM** view with start/stop/status,
+the ssh command, and a live serial-console panel (SSE stream + input —
+log in at the guest prompt right from the browser). The dashboard is
+mobile-friendly: it works on phone viewports (320px+) with touch-sized
+controls, a sticky nav, and a console that survives reconnects.
 It is built with the same zero-dependency rule: Python's built-in HTTP
 server plus hand-written HTML, CSS, and JavaScript. It only accepts
 connections from your own machine (loopback), requires a session token
@@ -101,6 +108,7 @@ Runs are configured by a `sandcastle.json` file. The keys you'll use:
 - `offline` — offline pip/npm flags
 - `gpu` — opt-in AMD and/or NVIDIA GPU access (see below)
 - `attribution` — opt-in native-code network attribution (see below)
+- `vm` — opt-in virtual machine you can log into (see below)
 
 Unknown keys are rejected on purpose, so typos fail loudly instead of
 being silently ignored.
@@ -153,13 +161,62 @@ Hosts whose kernel or outer sandbox blocks `seccomp(2)` report this via
 the `user-notif` probe (WARN) and attribution specs fail fast with an
 actionable error, so nothing silently degrades.
 
+## Virtual machines (opt-in VM boundary)
+
+The sandbox shares the host kernel; a VM does not. Add a `vm` section to
+the spec to spawn a real virtual machine **on the host** (via an external
+hypervisor binary such as `qemu-system-x86_64` — probed on PATH, like
+`unshare`, and failing fast with a clear message when missing) that you or
+an agent can log into for interactive testing and analysis:
+
+```json
+"vm": {
+  "enabled": true,
+  "image": "vm/disk.img",
+  "cpus": 2,
+  "memory_mb": 2048,
+  "network": "user",
+  "ssh_port": 2222,
+  "ssh_user": "agent"
+}
+```
+
+- `image` (required when enabled) — a bootable disk image; `kernel`,
+  `initrd`, `append` optionally boot a kernel directly.
+- `network` — `none` (default: the guest has no network) or `user`
+  (QEMU user-mode NAT: the guest reaches out **through the host** — a
+  trust decision, like a spec mount). With `user`, `ssh_port` forwards
+  `127.0.0.1:<port>` on the host to guest port 22, loopback only.
+- KVM is probed per run (`/dev/kvm`); without it the VM runs under TCG
+  software emulation — slower, same guest↔host isolation.
+
+```bash
+python3 -m sandcastle.cli vm start     # spawn in the background
+python3 -m sandcastle.cli vm console   # attach to the serial console (Ctrl-] detaches)
+python3 -m sandcastle.cli vm ssh       # print the ssh command…
+python3 -m sandcastle.cli vm ssh -- uname -a   # …or run a command over ssh
+python3 -m sandcastle.cli vm status    # exit 0 running, 1 not running
+python3 -m sandcastle.cli vm stop
+```
+
+The guest image needs a login on the serial console (e.g. `console=ttyS0`
+with a getty on `ttyS0`) for `vm console`, and an ssh server plus your key
+for `vm ssh`. VM state (pid, console socket, log) lives under
+`~/.local/state/sandcastle/vm/`, deliberately **outside** the workdir so a
+sandboxed workload can never reach the VM console or pid file; `vm stop`
+only signals a pid whose cmdline matches the recorded hypervisor argv.
+No host filesystem is shared with the guest — files move via ssh/scp or
+the console. `probes` gains `kvm` and `vm-hypervisor` checks (WARN when
+absent; they never fail the run). See ADR-013 in `docs/architecture.md`.
+
 ## What SandCastle does not protect against
 
 Being honest about limits is part of the design:
 
-- **It shares the host kernel.** Containment is against accidental and
-  opportunistic access, not kernel 0-days. For hostile code at scale,
-  the planned next step is a VM boundary (Firecracker or gVisor).
+- **The sandbox shares the host kernel.** Containment is against
+  accidental and opportunistic access, not kernel 0-days. For hostile
+  code at scale or interactive login sessions, use the opt-in `vm`
+  boundary (ADR-013) — a real hypervisor-backed VM.
 - **Native attribution needs host support.** Without the opt-in
   `attribution` key, native binaries are blocked but not named. With it
   on, attribution requires a host that allows `seccomp(2)` with
@@ -175,8 +232,12 @@ Being honest about limits is part of the design:
 - **Loopback mode loosens one thing.** In `loopback` mode the workload
   can open AF_INET sockets, but only to 127.x, so local services become
   reachable from inside.
-- **Linux only.** macOS and Windows drivers are planned for v2, with
-  real hardware testing, and deliberately not shipped unverified.
+- **Sandbox runs are Linux only.** macOS and Windows sandbox drivers are
+  planned for v2, with real hardware testing, and deliberately not shipped
+  unverified. The CLI, web dashboard, and `vm` commands themselves run on
+  Windows too (the `run`/`shell` commands fail fast there with a clean
+  one-line error); see `docs/packaging-plan.md` for the installable
+  executables.
 
 ## Development
 
@@ -185,8 +246,10 @@ python3 -m unittest discover -s tests
 python3 -m sandcastle.probes
 ```
 
-See `docs/architecture.md` for the decision record behind the design
-and `docs/scrutiny-protocol.md` for the dependency-gate protocol.
+See `docs/architecture.md` for the decision record behind the design,
+`docs/scrutiny-protocol.md` for the dependency-gate protocol, and
+`docs/packaging-plan.md` for the plan to ship installable executables
+(Windows + Linux).
 
 ---
 

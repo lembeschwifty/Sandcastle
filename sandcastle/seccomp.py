@@ -257,13 +257,34 @@ def build_filter(
 # Filter installation
 # ---------------------------------------------------------------------------
 
-_libc = ctypes.CDLL(None, use_errno=True)
-_libc.prctl.restype = ctypes.c_int
-# PR_SET_SECCOMP passes a struct sock_fprog* as the third argument.
-_libc.prctl.argtypes = [
-    ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
-    ctypes.c_ulong,
-]
+_libc = None
+
+
+def _libc_handle():
+    """Load libc and bind prctl/syscall lazily, on first use.
+
+    ``ctypes.CDLL(None)`` fails at import time on Windows; installing
+    seccomp filters is Linux-only at runtime, so lazy loading keeps this
+    module importable everywhere (packaging plan: docs/packaging-plan.md).
+    """
+    global _libc
+    if _libc is None:
+        import os as _os
+        if _os.name != "posix":
+            import errno as _errno
+            raise OSError(_errno.ENOSYS,
+                          "seccomp is Linux-only; this host cannot run "
+                          "seccomp-filtered sandboxes")
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl.restype = ctypes.c_int
+        # PR_SET_SECCOMP passes a struct sock_fprog* as the third argument.
+        libc.prctl.argtypes = [
+            ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_ulong,
+            ctypes.c_ulong,
+        ]
+        libc.syscall.restype = ctypes.c_long
+        _libc = libc
+    return _libc
 
 
 class _SockFprog(ctypes.Structure):
@@ -271,7 +292,7 @@ class _SockFprog(ctypes.Structure):
 
 
 def set_no_new_privs() -> None:
-    if _libc.prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
+    if _libc_handle().prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "PR_SET_NO_NEW_PRIVS failed")
 
 
@@ -282,11 +303,9 @@ def apply(prog_bytes: bytes) -> None:
     set_no_new_privs()
     buf = ctypes.create_string_buffer(prog_bytes, len(prog_bytes))
     sfp = _SockFprog(len(prog_bytes) // 8, ctypes.cast(buf, ctypes.c_void_p))
-    if _libc.prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, ctypes.byref(sfp), 0, 0) != 0:
+    if _libc_handle().prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER,
+                            ctypes.byref(sfp), 0, 0) != 0:
         raise OSError(ctypes.get_errno(), "PR_SET_SECCOMP failed")
-
-
-_libc.syscall.restype = ctypes.c_long
 
 
 def apply_notif(prog_bytes: bytes) -> int:
@@ -304,7 +323,7 @@ def apply_notif(prog_bytes: bytes) -> int:
     set_no_new_privs()
     buf = ctypes.create_string_buffer(prog_bytes, len(prog_bytes))
     sfp = _SockFprog(len(prog_bytes) // 8, ctypes.cast(buf, ctypes.c_void_p))
-    rc = _libc.syscall(
+    rc = _libc_handle().syscall(
         ctypes.c_long(SYS["seccomp"]),
         ctypes.c_long(SECCOMP_SET_MODE_FILTER),
         ctypes.c_long(SECCOMP_FILTER_FLAG_NEW_LISTENER),

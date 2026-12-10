@@ -10,7 +10,8 @@ import subprocess
 import sys
 import unittest
 
-from tests.helpers import make_workdir, run_cli, sandbox_run, write_spec
+from tests.helpers import (SANDBOX_ONLY, make_workdir, run_cli,
+                           sandbox_run, write_spec)
 
 EGRESS_PROBE = (
     "import socket, sys\n"
@@ -22,6 +23,7 @@ EGRESS_PROBE = (
 )
 
 
+@SANDBOX_ONLY
 class SandboxTests(unittest.TestCase):
     def setUp(self):
         self.workdir = make_workdir()

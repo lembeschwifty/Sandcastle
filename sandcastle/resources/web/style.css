@@ -3,16 +3,20 @@
    accent, emerald/red/amber status colors, mobile-first). */
 
 * { box-sizing: border-box; }
+:root { color-scheme: dark; }
+html { background: #09090b; }  /* no white flash on overscroll (iOS) */
 html, body { margin: 0; padding: 0; }
 body {
   background: #09090b; color: #f4f4f5;
   font: 14px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-  min-height: 100vh; display: flex; flex-direction: column;
+  min-height: 100vh; min-height: 100dvh;  /* dvh: footer clear of the Safari toolbar */
+  display: flex; flex-direction: column;
 }
 
 .top {
   display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; padding: 12px 16px; border-bottom: 1px solid #27272a;
+  flex-wrap: wrap;  /* narrow screens: badges drop under the brand instead of overflowing */
+  gap: 8px 12px; padding: 12px 16px; border-bottom: 1px solid #27272a;
   background: #09090b;
 }
 .brand { display: flex; align-items: center; gap: 12px; }
@@ -22,7 +26,7 @@ body {
   background: rgba(245,158,11,.15); color: #fbbf24; font-size: 19px;
 }
 .name { font-weight: 600; letter-spacing: .01em; }
-.sub { font-size: 12px; color: #71717a; }
+.sub { font-size: 12px; color: #9d9da6; }
 .badges { display: flex; gap: 8px; }
 .badge {
   border: 1px solid #3f3f46; color: #a1a1aa; border-radius: 999px;
@@ -36,13 +40,14 @@ body {
 nav {
   display: flex; gap: 4px; overflow-x: auto; padding: 8px;
   border-bottom: 1px solid #27272a; -webkit-overflow-scrolling: touch;
+  position: sticky; top: 0; z-index: 10; background: #09090b;
 }
 nav button {
   appearance: none; border: 0; background: transparent; color: #a1a1aa;
   font: inherit; padding: 8px 14px; border-radius: 8px; cursor: pointer;
-  white-space: nowrap;
+  white-space: nowrap; touch-action: manipulation;
 }
-nav button:hover { background: #18181b; color: #e4e4e7; }
+@media (hover: hover) { nav button:hover { background: #18181b; color: #e4e4e7; } }
 nav button.active { background: #27272a; color: #fafafa; }
 nav button .count {
   margin-left: 6px; border-radius: 999px; padding: 0 7px; font-size: 11px;
@@ -61,7 +66,7 @@ h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .01em; }
 }
 .card h2 { font-size: 12px; font-weight: 500; color: #a1a1aa; margin: 0 0 8px; display:flex; gap:8px; align-items:center;}
 .card .big { font-size: 24px; font-weight: 600; }
-.card .note { font-size: 12px; color: #71717a; margin-top: 4px; }
+.card .note { font-size: 12px; color: #9d9da6; margin-top: 4px; }
 .emerald { color: #34d399; } .red { color: #f87171; } .amber { color: #fbbf24; }
 
 .grid2 { display: grid; gap: 12px; grid-template-columns: 1fr; }
@@ -70,7 +75,7 @@ h1 { font-size: 20px; margin: 0 0 4px; letter-spacing: .01em; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: #a1a1aa; font-size: 12px; padding: 6px 8px; border-bottom: 1px solid #27272a; }
 td { padding: 6px 8px; border-bottom: 1px solid #27272a; vertical-align: top; }
-.mono, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; }
+.mono, code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
 td.mono { color: #d4d4d8; word-break: break-all; }
 
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -78,40 +83,48 @@ button.primary {
   background: #f59e0b; color: #18181b; border: 0; border-radius: 8px;
   font: inherit; font-weight: 600; padding: 9px 16px; cursor: pointer;
 }
-button.primary:hover { background: #fbbf24; }
+@media (hover: hover) { button.primary:hover { background: #fbbf24; } }
 button.primary:disabled { opacity: .5; cursor: default; }
 button.ghost {
   background: #18181b; color: #e4e4e7; border: 1px solid #3f3f46;
   border-radius: 8px; font: inherit; padding: 9px 16px; cursor: pointer;
+  touch-action: manipulation;
 }
-button.ghost:hover { background: #27272a; }
+@media (hover: hover) { button.ghost:hover { background: #27272a; } }
+button.primary { touch-action: manipulation; }
 button.action {
   background: #18181b; color: #e4e4e7; border: 1px solid #3f3f46;
   border-radius: 8px; font: inherit; padding: 8px 12px; cursor: pointer;
   display: flex; justify-content: space-between; gap: 12px; width: 100%;
-  margin-top: 6px;
+  margin-top: 6px; touch-action: manipulation;
 }
-button.action:hover { background: #27272a; }
+@media (hover: hover) { button.action:hover { background: #27272a; } }
 
 label { display: block; font-size: 13px; color: #d4d4d8; margin-bottom: 4px; }
 input, select, textarea {
   width: 100%; background: #09090b; border: 1px solid #27272a;
   color: #f4f4f5; border-radius: 8px; padding: 8px 10px; font: inherit;
 }
+input[type="checkbox"] {
+  width: 18px; height: 18px; padding: 0; margin: 0 6px 0 0;
+  accent-color: #f59e0b; vertical-align: -4px;
+}
 input:focus, select:focus, textarea:focus, button:focus-visible, nav button:focus-visible {
   outline: 2px solid #f59e0b; outline-offset: 1px;
 }
 textarea { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }
 .field { margin-bottom: 12px; }
-.small { font-size: 12px; color: #71717a; margin-top: 4px; }
+.small { font-size: 12px; color: #9d9da6; margin-top: 4px; }
 
 .chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .chip {
   border: 1px solid #3f3f46; background: #09090b; color: #a1a1aa;
   border-radius: 999px; padding: 4px 12px; cursor: pointer; font-size: 12px;
   font-family: ui-monospace, Menlo, Consolas, monospace;
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere;  /* long commands must not overflow narrow screens */
+  touch-action: manipulation;
 }
-.chip:hover { border-color: #52525b; color: #e4e4e7; }
+@media (hover: hover) { .chip:hover { border-color: #52525b; color: #e4e4e7; } }
 .chip.active { border-color: rgba(245,158,11,.5); background: rgba(245,158,11,.1); color: #fbbf24; }
 
 pre.console {
@@ -119,6 +132,11 @@ pre.console {
   padding: 12px; min-height: 180px; max-height: 320px; overflow: auto;
   font-size: 12px; line-height: 1.6; margin: 0; white-space: pre-wrap;
   word-break: break-word;
+}
+/* on touch, long-press would start text selection and swallow scroll gestures */
+@media (pointer: coarse) {
+  pre.console { user-select: none; -webkit-user-select: none; touch-action: pan-x pan-y; font-size: 13px; }
+  pre.json, .mono, code { font-size: 13px; }
 }
 pre.console .cmdline { color: #fbbf24; }
 pre.console .errline { color: #f87171; }
@@ -149,10 +167,45 @@ pre.json {
 .scratch li { margin-bottom: 6px; }
 
 footer {
-  border-top: 1px solid #27272a; color: #52525b; font-size: 12px;
+  border-top: 1px solid #27272a; color: #8a8a94; font-size: 12px;
   text-align: center; padding: 14px 16px;
 }
 
 .oklist { margin: 8px 0 0; padding: 0; list-style: none; }
-.oklist li { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+.oklist li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; padding: 4px 0; }
 .oklist .mono { color: #a1a1aa; }
+
+/* ---- mobile / touch pass (audit: docs in app.js comments) --------------
+   320-414px phones: no horizontal page scroll, 44px tap targets on coarse
+   pointers, roomier padding, full-width command inputs on small screens. */
+@media (pointer: coarse) {
+  nav button, .chip, button.action, button.primary, button.ghost { min-height: 44px; }
+}
+@media (max-width: 640px) {
+  th, td { padding: 6px 6px; }
+  td { overflow-wrap: anywhere; }
+  #run-cmd { flex-basis: 100%; min-width: 0; }
+  #run-start { width: 100%; }
+}
+@media (max-width: 480px) {
+  main { padding: 12px; }
+  .sub { display: none; }  /* keep the header on one line */
+  .badges { gap: 6px; }
+}
+.table-wrap { overflow-x: auto; }
+
+/* iOS zooms the page when a focused field is < 16px; keep 16px on touch.
+   Kept last and repeated with input.mono so it wins the cascade over the
+   .mono (12/13px) and textarea rules above — Run/VM command fields included. */
+@media (pointer: coarse) {
+  input, select, textarea, input.mono { font-size: 16px; }
+}
+/* notched phones in landscape: keep chrome clear of the hardware areas */
+.top, footer {
+  padding-left: max(16px, env(safe-area-inset-left));
+  padding-right: max(16px, env(safe-area-inset-right));
+}
+nav {
+  padding-left: max(8px, env(safe-area-inset-left));
+  padding-right: max(8px, env(safe-area-inset-right));
+}

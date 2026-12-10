@@ -7,9 +7,14 @@ http.server plus vanilla HTML/CSS/JS served from resources/web/.
 
 Security posture (built in from the start, URL-audited):
 - binds 127.0.0.1 ONLY; a --bind flag does not exist on purpose
-- every request must carry the per-launch session token (created with
-  secrets at startup, compared constant-time); first page load passes it
-  in the ?token= query, API calls send it in X-Sandcastle-Token
+- the page and every API call must carry the per-launch session token
+  (created with secrets at startup, compared constant-time); first page
+  load passes it in the ?token= query, API calls send it in
+  X-Sandcastle-Token. The asset subresources (app.js, style.css) are
+  exempt from the token — they are public repo code and browsers cannot
+  attach the query token to subresource requests — but they are still
+  Host-header checked like everything else; index.html (the page) stays
+  token-gated.
 - the Host header must be 127.0.0.1[:port] or localhost[:port]
   (DNS-rebinding / drive-by protection)
 - requests bodies are size-capped and JSON only
@@ -19,19 +24,22 @@ Security posture (built in from the start, URL-audited):
 """
 from __future__ import annotations
 
+import base64
 import http.server
 import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import sys
 import threading
 import time
 import hmac
 
-from . import __version__, depcache, report
+from . import __version__, depcache, report, vm as vm_mod
 from .spec import Spec, SpecError
+from .vm import VmError
 
 WEB_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                         "resources", "web")
@@ -58,6 +66,8 @@ class Console:
         self._next_run_id = 1
         self._probes_lock = threading.Lock()
         self._probes = {"status": "running", "probes": [], "ok": None}
+        self._vm_console = None  # shared VmConsoleSession, see vm_*()
+        self._vm_console_lock = threading.Lock()
         threading.Thread(target=self._probe_host, daemon=True).start()
 
     # -- spec -----------------------------------------------------------
@@ -191,6 +201,124 @@ class Console:
     def verify_cache(self) -> list:
         return depcache.verify(self.spec().cache_dir)
 
+    # -- vm (ADR-013) ---------------------------------------------------------
+
+    def vm_info(self) -> dict:
+        """VM status for the dashboard/API; never raises for a plain spec."""
+        spec = self.spec()
+        cfg = spec.vm_config
+        if cfg is None:
+            return {"enabled": False, "running": False,
+                    "note": "no enabled 'vm' section in this spec "
+                            "(see the README 'Virtual machines' section)"}
+        info = vm_mod.status(self.spec_path)
+        info["enabled"] = True
+        info["config"] = {k: cfg[k] for k in
+                          ("hypervisor", "cpus", "memory_mb", "network")}
+        return info
+
+    def vm_start(self) -> dict:
+        """Same code path as `sandcastle vm start` (sandcastle.vm.start)."""
+        spec = self.spec()
+        vm_mod.start(spec, self.spec_path)  # raises VmError -> clean 400
+        return vm_mod.status(self.spec_path)
+
+    def vm_stop(self) -> dict:
+        self.vm_console_close()
+        return vm_mod.stop(self.spec_path)
+
+    def vm_console_session(self) -> "VmConsoleSession":
+        """The shared console attach; created on first use, reused after."""
+        spec = self.spec()
+        if spec.vm_config is None:
+            raise VmError("spec has no enabled 'vm' section")
+        state, alive, matches = vm_mod.inspect(self.spec_path)
+        if state is None or not (alive and matches):
+            raise VmError("VM is not running; start it first")
+        with self._vm_console_lock:
+            sess = self._vm_console
+            if (sess is not None and not sess.closed
+                    and sess.sock_path == state["console_socket"]):
+                return sess
+            if sess is not None:
+                sess.close()
+            sess = VmConsoleSession(state["console_socket"])
+            self._vm_console = sess
+            return sess
+
+    def vm_console_close(self) -> None:
+        with self._vm_console_lock:
+            if self._vm_console is not None:
+                self._vm_console.close()
+                self._vm_console = None
+
+
+class VmConsoleSession:
+    """One attach to the VM serial console unix socket, shared by all SSE
+    listeners: a reader thread appends to a ring buffer; each stream reads
+    from its own offset. Output crosses to the browser as base64 SSE events,
+    input comes back as POSTed text — no websockets, stdlib only."""
+
+    MAX_BUF = 4 << 20  # 4 MiB backlog cap
+
+    def __init__(self, sock_path: str) -> None:
+        self.sock_path = sock_path
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.connect(sock_path)
+        self.buf = bytearray()
+        self.base = 0  # bytes dropped from the front (buf overflow)
+        self.closed = False
+        self.cond = threading.Condition()
+        self._thread = threading.Thread(target=self._reader, daemon=True)
+        self._thread.start()
+
+    def _reader(self) -> None:
+        while True:
+            try:
+                data = self.sock.recv(4096)
+            except OSError:
+                data = b""
+            with self.cond:
+                if not data:
+                    self.closed = True
+                    self.cond.notify_all()
+                    return
+                self.buf.extend(data)
+                if len(self.buf) > self.MAX_BUF:
+                    overflow = len(self.buf) - self.MAX_BUF
+                    del self.buf[:overflow]
+                    self.base += overflow
+                self.cond.notify_all()
+
+    def read_from(self, offset: int, timeout: float = 15.0):
+        """(new_bytes, new_offset, closed); waits up to timeout for data."""
+        with self.cond:
+            if self.base + len(self.buf) <= offset and not self.closed:
+                self.cond.wait(timeout)
+            pos = max(0, offset - self.base)
+            if pos < len(self.buf):
+                return bytes(self.buf[pos:]), self.base + len(self.buf), \
+                    self.closed
+            return b"", offset, self.closed
+
+    def send(self, data: bytes) -> None:
+        self.sock.sendall(data)
+
+    def close(self) -> None:
+        with self.cond:
+            if self.closed:
+                return
+            self.closed = True
+            self.cond.notify_all()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
 
 # ---------------------------------------------------------------------------
 # HTTP layer
@@ -264,18 +392,28 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # -- routing ------------------------------------------------------------
 
     def do_GET(self):
-        if not self._host_ok() or not self._token_ok():
+        if not self._host_ok():
             self._deny()
             return
         route = self.route()
         con = self.console
 
-        if route in ("/", "/index.html"):
-            self._serve_static("index.html")
-            return
+        # Static assets (app.js, style.css) are public code that ships in
+        # the repo — no secrets. Browsers cannot attach the ?token= query to
+        # subresource requests, so gating them broke styling/JS entirely
+        # (unstyled page, dead console). The page itself and every API
+        # call remain token-gated (ADR-009); the Host check above still
+        # applies to everything, static included.
         static = route.lstrip("/")
         if static in STATIC_FILES and static != "index.html":
             self._serve_static(static)
+            return
+        if not self._token_ok():
+            self._deny()
+            return
+
+        if route in ("/", "/index.html"):
+            self._serve_static("index.html")
             return
 
         if route == "/api/overview":
@@ -287,8 +425,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                             "strict": spec.network_strict},
                 "probes": con.probes_snapshot(),
                 "runs": con.recent_runs(),
+                "vm": con.vm_info(),
             }
             self._send_json(payload)
+            return
+        if route == "/api/vm":
+            self._send_json(con.vm_info())
+            return
+        if route == "/api/vm/console/stream":
+            self._handle_vm_console_stream()
             return
         if route == "/api/spec":
             self._send_json({"spec": con.spec().raw})
@@ -365,7 +510,78 @@ class Handler(http.server.BaseHTTPRequestHandler):
             con.rerun_probes()
             self._send_json({"ok": True})
             return
+        if route == "/api/vm/start":
+            try:
+                info = con.vm_start()
+            except (SpecError, VmError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, "vm": info})
+            return
+        if route == "/api/vm/stop":
+            try:
+                result = con.vm_stop()
+            except (SpecError, VmError) as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True, **result})
+            return
+        if route == "/api/vm/console/input":
+            text = data.get("text")
+            if not isinstance(text, str) or not text or len(text) > 4096:
+                self._send_json({"ok": False,
+                                 "error": "text must be a non-empty string "
+                                          "of at most 4096 characters"}, 400)
+                return
+            try:
+                session = con.vm_console_session()
+            except VmError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            try:
+                session.send(text.encode("utf-8"))
+            except OSError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+                return
+            self._send_json({"ok": True})
+            return
+        if route == "/api/vm/console/detach":
+            con.vm_console_close()
+            self._send_json({"ok": True})
+            return
         self._send_json({"error": "not found"}, 404)
+
+    def _handle_vm_console_stream(self):
+        """SSE stream of the VM serial console (base64 payloads, ping
+        keepalives, 'closed' event when the hypervisor side goes away).
+        No Content-Length + Connection: close: the body ends when we do."""
+        try:
+            session = self.console.vm_console_session()
+        except VmError as exc:
+            self._send_json({"error": str(exc)}, 400)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        offset = 0
+        try:
+            while True:
+                chunk, offset, closed = session.read_from(offset)
+                if chunk:
+                    payload = base64.b64encode(chunk).decode("ascii")
+                    self.wfile.write(f"data: {payload}\n\n".encode())
+                elif not closed:
+                    self.wfile.write(b": ping\n\n")  # keepalive
+                if closed:
+                    self.wfile.write(b"event: closed\ndata: {}\n\n")
+                self.wfile.flush()
+                if closed:
+                    break
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # browser tab closed or navigated away
 
     def _serve_static(self, name):
         path = os.path.join(WEB_ROOT, name)
