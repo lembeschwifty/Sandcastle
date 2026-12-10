@@ -361,6 +361,18 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # Hidden re-exec entry points for frozen (PyInstaller) executables,
+    # which cannot do `python -m ...` (ADR-014, sandcastle/_frozen.py).
+    if argv[:1] == ["__probe"]:
+        from . import probes
+        return probes.main(argv[1:])
+    if argv[:1] == ["__launch"]:
+        from . import launch
+        return launch.main(argv[1:])
+    if argv[:1] == ["__mknod"]:
+        from . import gpu
+        return gpu.mknod_probe_child()
     parser = build_parser()
     args = parser.parse_args(argv)
     if getattr(args, "command", None) is None:

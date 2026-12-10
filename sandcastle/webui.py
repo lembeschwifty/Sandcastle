@@ -150,8 +150,9 @@ class Console:
         env = dict(os.environ)
         env["PYTHONPATH"] = (self.repo_root + os.pathsep
                              + env.get("PYTHONPATH", ""))
-        argv = [sys.executable, "-m", "sandcastle.cli", "run",
-                "--spec", self.spec_path, "--", *rec["cmd"]]
+        from . import _frozen
+        argv = _frozen.cli_argv("run", "--spec", self.spec_path, "--",
+                                *rec["cmd"])
         try:
             proc = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,

@@ -144,9 +144,10 @@ class LinuxDriver:
             extra_env = dict(extra_env or {})
             extra_env["SANDCASTLE_GPU_STRATEGY"] = gpu_plan["strategy"]
 
+        from .. import _frozen
         stage = tempfile.mkdtemp(prefix="sandcastle-stage-")
-        inner = [sys.executable, "-m", "sandcastle.launch",
-                 spec_path, stage, "--", *cmd]
+        inner = _frozen.module_argv("launch", "__launch") + [
+            spec_path, stage, "--", *cmd]
         argv = ["unshare", *gpu_plan["flags"], *inner]
 
         env = dict(os.environ)

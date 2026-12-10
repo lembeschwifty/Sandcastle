@@ -362,6 +362,47 @@ possible later additions behind the same registry.
 state outside the workdir, tamper-guarded stop, WARN-capable probes.
 Status: accepted (owner request, Dec 2026).
 
+## ADR-014: Installable executables via PyInstaller onefile; frozen re-exec shims
+
+**Context.** The owner wants downloadable executables that run on Windows
+and Linux (`docs/packaging-plan.md`). A binary is not cross-platform, so
+each target builds its own in CI (ubuntu x86_64 + arm64, windows-latest,
+pinned CPython 3.12).
+
+**Decisions.**
+
+1. **Packager: PyInstaller onefile** (`sandcastle.spec`, entry
+   `sandcastle/__main__.py`, web assets + sitecustomize bundled as data,
+   `console=True`). PyInstaller is a third-party build-phase download, so
+   per ADR-007 it is installed only with the owner's recorded approval —
+   recorded here: owner approval for pyinstaller==6.22.3 as a build tool,
+   pinned in `.github/workflows/build.yml` (v0.5.0, Dec 2026). Not
+   bundled: util-linux `unshare` and QEMU stay external system tools
+   (probed, fail-fast); the exe does not bundle pip either — `fetch` uses
+   a system python3/python from PATH in frozen mode and errors cleanly
+   when none exists.
+2. **Per-platform scope stays honest:** the Linux exe runs everything
+   (sandbox + VM); the Windows exe runs `ui`/`vm`/`probes`/`fetch`/
+   `report` and `run`/`shell` fail fast with the existing clean
+   "No verified driver" error (exit 2) until the AppContainer driver is
+   hardware-tested (v2). The smoke test (`tests/smoke_exe.py`) asserts
+   exactly this per OS.
+3. **Frozen re-exec shims** (`sandcastle/_frozen.py`): a frozen exe cannot
+   do `python -m …`, so module re-execs go through hidden CLI entry
+   points routed in `cli.main` — `__probe` → probes.main, `__launch` →
+   launch.main, `__mknod` → gpu.mknod_probe_child — while source runs
+   keep using `-m`. `webui` run execs and `depcache` pip use
+   `_frozen.cli_argv` / `_frozen.pip_argv`. Resource paths
+   (`resources/web`, `resources/sitecustomize.py`) resolve inside the
+   PyInstaller extraction dir via the usual `__file__`-relative logic.
+4. **Unsigned v1:** Windows SmartScreen will warn until a code-signing
+   certificate is bought — that is an owner decision with real cost,
+   deferred and documented in the release notes. Distribution is GitHub
+   Releases artifacts + SHA256SUMS.
+
+**Status:** accepted (owner, Dec 2026 — "commit to main and start the
+packaging milestones").
+
 ## Known limitations (honest, by standing order)
 
 - Shared kernel: sandbox containment is not 0-day defense. The opt-in

@@ -1,0 +1,130 @@
+"""Smoke test for a built sandcastle executable (ADR-014).
+
+Usage: python3 tests/smoke_exe.py dist/sandcastle [dist/sandcastle.exe]
+
+Runs the portable checks on every OS, plus OS-specific ones:
+Linux: a real sandboxed `run -- echo ok`.
+Windows: `run` must fail fast with the clean one-line driver error (rc 2).
+
+Exits 0 when all checks pass, 1 otherwise. Never needs the network.
+"""
+import os
+import platform
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+
+IS_WINDOWS = platform.system() == "Windows"
+
+
+def run(exe, args, cwd, timeout=60, env=None):
+    return subprocess.run([exe, *args], cwd=cwd, capture_output=True,
+                          text=True, timeout=timeout, env=env)
+
+
+def check(name, cond, detail=""):
+    print(("PASS" if cond else "FAIL") + f"  {name}  {detail}")
+    return bool(cond)
+
+
+def main() -> int:
+    exe = os.path.abspath(sys.argv[1])
+    assert os.path.isfile(exe), f"no such executable: {exe}"
+    ok = True
+
+    tmp = tempfile.mkdtemp(prefix="sc-smoke-")
+
+    # 1. version
+    p = run(exe, ["--version"], tmp)
+    ok &= check("--version", p.returncode == 0 and "sandcastle" in p.stdout,
+                p.stdout.strip() or p.stderr.strip()[:120])
+
+    # 2. probes: must not traceback; host-side probes present
+    p = run(exe, ["probes"], tmp, timeout=300)
+    ok &= check("probes no traceback",
+                "Traceback" not in p.stderr and p.returncode in (0, 1),
+                f"rc={p.returncode}")
+    ok &= check("probes lists kvm + vm-hypervisor",
+                "kvm" in p.stdout and "vm-hypervisor" in p.stdout)
+
+    # 3. vm status on a spec without a vm section -> clean exit 2
+    with open(os.path.join(tmp, "sandcastle.json"), "w") as fh:
+        fh.write('{"version": 1, "workdir": "."}')
+    p = run(exe, ["vm", "status"], tmp)
+    ok &= check("vm status without vm section -> rc 2, clean message",
+                p.returncode == 2 and "vm" in p.stderr
+                and "Traceback" not in p.stderr,
+                p.stderr.strip()[:120])
+
+    # 4. ui boots and serves. Poll the port instead of parsing stdout
+    # (a frozen exe's banner may stay buffered when piped): page without
+    # token must be 403, public asset must be 200, API must be 403.
+    import socket as _socket
+    _s = _socket.socket()
+    _s.bind(("127.0.0.1", 0))
+    port = _s.getsockname()[1]
+    _s.close()
+    proc = subprocess.Popen([exe, "ui", "--spec",
+                             os.path.join(tmp, "sandcastle.json"),
+                             "--port", str(port)],
+                            cwd=tmp, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True)
+    try:
+        base = f"http://127.0.0.1:{port}/"
+        up = False
+        deadline = time.time() + 30
+        while time.time() < deadline and proc.poll() is None:
+            try:
+                urllib.request.urlopen(base, timeout=2)
+                up = True
+                break
+            except urllib.error.HTTPError as exc:
+                up = True  # 403 still proves the server is up and gating
+                break
+            except OSError:
+                time.sleep(0.5)
+        ok &= check("ui server comes up", up)
+        if up:
+            try:
+                urllib.request.urlopen(base, timeout=5)
+                ok &= check("ui page 403 without token", False)
+            except urllib.error.HTTPError as exc:
+                ok &= check("ui page 403 without token", exc.code == 403)
+            with urllib.request.urlopen(base + "style.css", timeout=5) as r:
+                ok &= check("ui style.css 200 without token (public asset)",
+                            r.status == 200 and len(r.read()) > 1000)
+            try:
+                urllib.request.urlopen(base + "api/spec", timeout=5)
+                ok &= check("ui api 403 without token", False)
+            except urllib.error.HTTPError as exc:
+                ok &= check("ui api 403 without token", exc.code == 403)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    # 5. OS-specific run behavior
+    if IS_WINDOWS:
+        p = run(exe, ["run", "--", "echo", "hi"], tmp)
+        ok &= check("run on Windows -> rc 2, clean one-line driver error",
+                    p.returncode == 2 and "No verified driver" in p.stderr
+                    and "Traceback" not in p.stderr,
+                    p.stderr.strip()[:120])
+    else:
+        p = run(exe, ["run", "--", "echo", "smoke-ok"], tmp, timeout=120)
+        ok &= check("run -- echo smoke-ok inside a real sandbox",
+                    p.returncode == 0 and "smoke-ok" in p.stdout,
+                    (p.stdout + p.stderr).strip()[:160])
+
+    print("SMOKE " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

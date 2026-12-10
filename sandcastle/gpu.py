@@ -232,6 +232,24 @@ def nvidia_summary(dev_root: str = DEV_ROOT) -> "str | None":
            f"nvidia-uvm {uvm}"
 
 
+def mknod_probe_child() -> int:
+    """The mknod probe body, as a hidden CLI entry point (``sandcastle
+    __mknod``) so frozen executables can run it without ``python -c``
+    (ADR-014). Returns 0 when mknod works in a user namespace, else 1.
+    """
+    import stat
+    import tempfile
+    from . import mounts
+    with tempfile.TemporaryDirectory(prefix="sc-gpu-probe-") as t:
+        mounts.mount("tmpfs", t, "tmpfs", 0, b"size=1m")
+        try:
+            os.mknod(os.path.join(t, "probe"),
+                     0o666 | stat.S_IFCHR, os.makedev(1, 3))
+        except OSError:
+            return 1
+    return 0
+
+
 def mknod_capable() -> bool:
     """True when device nodes can be mknod-ed inside a fresh user namespace.
 
@@ -241,6 +259,16 @@ def mknod_capable() -> bool:
     needed; when False, the driver falls back to bind-mounting the host
     nodes with a group mapping (unshare --map-group).
     """
+    from . import _frozen
+    ns = ["unshare", "--user", "--map-root-user", "--mount"]
+    if _frozen.frozen():
+        # frozen exe: no -c/-m; use the hidden entry point instead
+        argv = [*ns, *_frozen.module_argv("gpu", "__mknod")]
+        try:
+            proc = subprocess.run(argv, capture_output=True, timeout=60)
+        except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+            return False
+        return proc.returncode == 0
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     probe = (
         "import os, stat, sys, tempfile\n"
@@ -256,8 +284,7 @@ def mknod_capable() -> bool:
     )
     env = dict(os.environ)
     env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
-    argv = ["unshare", "--user", "--map-root-user", "--mount",
-            sys.executable, "-c", probe]
+    argv = [*ns, sys.executable, "-c", probe]
     try:
         proc = subprocess.run(argv, capture_output=True, timeout=60, env=env)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):

@@ -1,0 +1,63 @@
+# Build installable executables (ADR-014, docs/packaging-plan.md).
+#
+# The PyInstaller download is a third-party build-phase dependency, gated
+# per ADR-007: it is installed here only because the mission owner's
+# approval is recorded in ADR-014 / CHANGELOG (v0.5.0 entry). A binary is
+# not cross-platform, so each target builds its own.
+name: Build executables
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: sandcastle-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: sandcastle-linux-aarch64
+          - os: windows-latest
+            artifact: sandcastle-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"  # pinned for reproducible builds
+      - name: Install PyInstaller (gated build tool, ADR-007)
+        run: python -m pip install pyinstaller==6.22.3
+      - name: Build onefile executable
+        run: python -m PyInstaller --clean --noconfirm sandcastle.spec
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/sandcastle*
+
+  smoke:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: sandcastle-linux-x86_64
+          - os: ubuntu-24.04-arm
+            artifact: sandcastle-linux-aarch64
+          - os: windows-latest
+            artifact: sandcastle-windows-x86_64.exe
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Smoke-test the executable
+        run: python3 tests/smoke_exe.py dist/sandcastle*

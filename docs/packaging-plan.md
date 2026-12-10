@@ -105,6 +105,18 @@ New `smoke` job per OS running the produced exe:
    with the clean one-line driver error. Full suite green on Windows
    (253 tests, honest skips), contract locked by
    `tests/unit/test_portability.py`.
-2. ADR-014 accepted; gated PyInstaller in CI; artifacts on PRs
-3. Smoke job green on all three targets
-4. v0.5.0 release with Releases artifacts + SHA256SUMS + install docs
+2. **DONE** — ADR-014 recorded; frozen re-exec shims landed
+   (`sandcastle/_frozen.py`, hidden `__probe`/`__launch`/`__mknod` entry
+   points, `_frozen.cli_argv`/`pip_argv`); `sandcastle.spec` + root
+   `sandcastle_entry.py` (frozen scripts can't do relative imports);
+   `.github/workflows/build.yml`; `tests/smoke_exe.py`. PyInstaller
+   6.22.3 installed under the ADR-007 gate with recorded approval
+   (approved_by="the mission owner", Dec 2026). Windows exe built and
+   smoke-tested on the build host: `SMOKE PASS` (9/9 checks).
+   `AMD64` added to the VM arch map so the Windows exe finds
+   `qemu-system-x86_64.exe` via PATHEXT.
+3. **PARTIAL** — local Windows build + smoke green (274 unit/integration
+   tests green too). CI matrix (ubuntu x86_64/arm64 + windows) runs on
+   push; Linux smoke adds the real sandboxed `run -- echo` check.
+4. v0.5.0 release with Releases artifacts + SHA256SUMS + install docs —
+   needs push authorization; not done locally.

@@ -4,6 +4,25 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [Unreleased] — v0.5.0 packaging (ADR-014, docs/packaging-plan.md)
+
+### Added
+- Frozen-executable support (ADR-014): `sandcastle/_frozen.py` re-exec
+  helpers; hidden CLI entry points `__probe`/`__launch`/`__mknod` (frozen
+  exes cannot do `python -m`); web-UI run execs and `fetch`'s pip call go
+  through `_frozen.cli_argv`/`pip_argv` (frozen: system python3 from PATH
+  for pip, clean error when none). `sandcastle.spec` (PyInstaller onefile,
+  web assets + sitecustomize bundled, console=True),
+  `.github/workflows/build.yml` (build matrix ubuntu x86_64/arm64 +
+  windows-latest, pinned CPython 3.12 + pyinstaller==6.22.3 — the
+  ADR-007-gated build tool; approval recorded: approved_by="the mission
+  owner" (Dec 2026, this session); URL review: PyPI project page — and a
+  smoke job),
+  `tests/smoke_exe.py` (per-OS smoke: version, probes without traceback,
+  vm fail-fast, ui boot + token checks, Linux real sandboxed run /
+  Windows clean "No verified driver" exit 2). New
+  `tests/unit/test_frozen.py` covers the shims.
+
 ## [0.4.0] - 2026-12-07
 
 ### Added

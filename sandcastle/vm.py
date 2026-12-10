@@ -71,6 +71,7 @@ LOG_FILE = "hypervisor.log"
 HYPERVISORS = ("qemu",)
 _ARCH_BINARIES = {
     "x86_64": {"qemu": "qemu-system-x86_64"},
+    "AMD64": {"qemu": "qemu-system-x86_64"},  # Windows reports AMD64; which() finds the .exe
     "aarch64": {"qemu": "qemu-system-aarch64"},
     "arm64": {"qemu": "qemu-system-aarch64"},
 }

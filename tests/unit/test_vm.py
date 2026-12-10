@@ -165,6 +165,15 @@ class FindHypervisorTests(unittest.TestCase):
         with self.assertRaises(vm.VmError):
             vm.find_hypervisor("auto", arch="mips")
 
+    def test_windows_amd64_maps_to_x86_64_qemu(self):
+        # platform.machine() is "AMD64" on Windows; the QEMU binary is the
+        # x86_64 one (found as qemu-system-x86_64.exe via PATHEXT)
+        with mock.patch("sandcastle.vm.host_arch", return_value="AMD64"), \
+             mock.patch("sandcastle.vm._which",
+                        lambda b: "C:/qemu/bin/" + b + ".exe"):
+            self.assertEqual(vm.find_hypervisor("auto"),
+                             ["C:/qemu/bin/qemu-system-x86_64.exe"])
+
     def test_unknown_hypervisor_name_rejected(self):
         with self.assertRaises(vm.VmError):
             vm.find_hypervisor("virtualbox", arch="x86_64")

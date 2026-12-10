@@ -107,7 +107,11 @@ def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -
     """Host-side (never sandboxed): pip download into the offline cache."""
     _gate(approved_by)
     os.makedirs(cache, exist_ok=True)
-    argv = [sys.executable, "-m", "pip", "download", "-d", cache]
+    from . import _frozen
+    try:
+        argv = _frozen.pip_argv() + ["download", "-d", cache]
+    except RuntimeError as exc:
+        raise DownloadError(str(exc)) from exc
     if no_deps:
         argv.append("--no-deps")
     argv.extend(pkgs)

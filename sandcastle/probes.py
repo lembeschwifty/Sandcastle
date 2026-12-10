@@ -51,9 +51,10 @@ def _run_probe(name: str):
     if name in HOST_SIDE_PROBES:
         return _host_probe(name)
 
+    from . import _frozen
     ns = ["unshare", "--user", "--map-root-user", "--mount",
           "--pid", "--fork", "--net", "--ipc", "--uts"]
-    inner = [sys.executable, "-m", "sandcastle.probes", "--probe", name]
+    inner = _frozen.module_argv("probes", "__probe") + ["--probe", name]
     try:
         proc = subprocess.run([*ns, *inner], env=env, capture_output=True,
                                text=True, timeout=60)
