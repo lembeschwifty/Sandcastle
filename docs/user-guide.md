@@ -9,7 +9,7 @@ the attempt.
 <p align="center">
   <img src="img/sandcastle-overview.gif"
        alt="Animated overview of SandCastle: the three-layer network lockdown, the sandbox spec, running a command, the dependency gate, the opt-in VM, and the web console."
-       width="640">
+       width="800">
 </p>
 
 This guide covers how SandCastle works, how to install it, the web

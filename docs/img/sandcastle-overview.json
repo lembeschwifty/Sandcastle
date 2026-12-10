@@ -2,64 +2,213 @@
   "project": "SandCastle",
   "subtitle": "zero-dependency",
   "version": "v0.5.0",
-  "theme": { "accent": "green" },
-  "nav": ["Overview", "Lockdown", "Spec", "Run", "Gate", "VM", "Console"],
+  "theme": {
+    "accent": "green"
+  },
+  "nav": [
+    "Overview",
+    "Lockdown",
+    "Spec",
+    "Run",
+    "Gate",
+    "VM",
+    "Console"
+  ],
   "scenes": [
     {
       "label": "10,000 ft",
       "nav": "Overview",
-      "title": "SandCastle — sandboxes for untrusted code",
+      "title": "SandCastle \u2014 sandboxes for untrusted code",
       "duration": 6,
-      "caption": { "t": 0.2, "text": "one job: nothing inside can reach the network" },
+      "caption": {
+        "t": 0.2,
+        "text": "one job: nothing inside can reach the network"
+      },
       "elements": [
-        { "kind": "callout", "x": 104, "y": 44, "w": 364, "h": 66, "border": "green",
+        {
+          "kind": "callout",
+          "x": 104,
+          "y": 44,
+          "w": 364,
+          "h": 66,
+          "border": "green",
           "lines": [
-            { "text": "Run code you don't fully trust.", "bold": true, "size": 13, "color": "bright" },
-            { "text": "Nothing inside can reach the network —", "size": 10, "color": "dim" },
-            { "text": "not your code, not its dependencies.", "size": 10, "color": "dim" }
-          ] },
-        { "kind": "chips", "t": 1.2, "items": [
-          { "text": "zero dependencies", "x": 104, "y": 122, "fg": "green" },
-          { "text": "Linux kernel only", "x": 230, "y": 122, "fg": "bright" },
-          { "text": "CLI · web UI · exe", "x": 352, "y": 122, "fg": "lblue" }
-        ] },
-        { "kind": "term", "x": 104, "y": 146, "w": 364, "h": 92, "lines": [
-          { "t": 1.6, "type": "cmd", "text": "sandcastle probes", "cps": 24 },
-          { "t": 2.6, "type": "ok", "text": "16 host checks PASS · lockdown ready" },
-          { "t": 3.4, "type": "cmd", "text": "sandcastle run -- python3 build.py", "cps": 24 },
-          { "t": 4.4, "type": "ok", "text": "exit 0 · attempts logged to network-attempts.jsonl" }
-        ], "exit": { "t": 5.2, "text": "exit 0", "color": "green", "x": 400, "y": 230 } }
-      ]
+            {
+              "text": "Run code you don't fully trust.",
+              "bold": true,
+              "size": 13,
+              "color": "bright"
+            },
+            {
+              "text": "Nothing inside can reach the network \u2014",
+              "size": 10,
+              "color": "dim"
+            },
+            {
+              "text": "not your code, not its dependencies.",
+              "size": 10,
+              "color": "dim"
+            }
+          ]
+        },
+        {
+          "kind": "chips",
+          "t": 1.2,
+          "items": [
+            {
+              "text": "zero dependencies",
+              "x": 104,
+              "y": 122,
+              "fg": "green"
+            },
+            {
+              "text": "Linux kernel only",
+              "x": 230,
+              "y": 122,
+              "fg": "bright"
+            },
+            {
+              "text": "CLI \u00b7 web UI \u00b7 exe",
+              "x": 352,
+              "y": 122,
+              "fg": "lblue"
+            }
+          ]
+        },
+        {
+          "kind": "term",
+          "x": 104,
+          "y": 146,
+          "w": 364,
+          "h": 92,
+          "lines": [
+            {
+              "t": 1.6,
+              "type": "cmd",
+              "text": "sandcastle probes",
+              "cps": 24
+            },
+            {
+              "t": 2.6,
+              "type": "ok",
+              "text": "16 host checks PASS \u00b7 lockdown ready"
+            },
+            {
+              "t": 3.4,
+              "type": "cmd",
+              "text": "sandcastle run -- python3 build.py",
+              "cps": 24
+            },
+            {
+              "t": 4.4,
+              "type": "ok",
+              "text": "exit 0 \u00b7 attempts logged to network-attempts.jsonl"
+            }
+          ],
+          "exit": {
+            "t": 5.2,
+            "text": "exit 0",
+            "color": "green",
+            "x": 400,
+            "y": 230
+          }
+        }
+      ],
+      "dur": 6
     },
     {
       "label": "3-layer lockdown",
       "nav": "Lockdown",
       "title": "Three layers: a bug in one is not an escape",
       "duration": 7,
-      "caption": { "t": 0.2, "text": "three independent layers — a bug in one is not an escape" },
+      "caption": {
+        "t": 0.2,
+        "text": "three independent layers \u2014 a bug in one is not an escape"
+      },
       "elements": [
-        { "kind": "list", "x": 104, "y": 50, "start": 0.4, "step": 0.5, "rowH": 26, "tagX": 396,
+        {
+          "kind": "list",
+          "x": 104,
+          "y": 50,
+          "start": 0.4,
+          "step": 0.5,
+          "rowH": 26,
+          "tagX": 396,
           "rows": [
-            { "text": "1  own netns: loopback only, no route out", "tag": "no route", "tagColor": "red" },
-            { "text": "2  seccomp: inet/packet socket() → EPERM", "tag": "kernel no", "tagColor": "amber" },
-            { "text": "3  tripwire logs origin + target", "tag": "recorded", "tagColor": "green" }
-          ] },
-        { "kind": "term", "x": 104, "y": 120, "w": 364, "h": 108, "lines": [
-          { "t": 2.2, "type": "cmd", "text": "curl https://example.com", "cps": 22 },
-          { "t": 3.2, "type": "bad", "text": "curl: (7) blocked — socket(AF_INET) denied by seccomp" },
-          { "t": 4.2, "type": "dim", "text": "logged: origin build.py · target example.com:443" },
-          { "t": 5.0, "type": "amber", "text": "kind inet → network-attempts.jsonl → sandcastle report" }
-        ], "exit": { "t": 6.0, "text": "blocked", "color": "red", "x": 388, "y": 222 } }
-      ]
+            {
+              "text": "1  own netns: loopback only, no route out",
+              "tag": "no route",
+              "tagColor": "red"
+            },
+            {
+              "text": "2  seccomp: inet/packet socket() \u2192 EPERM",
+              "tag": "kernel no",
+              "tagColor": "amber"
+            },
+            {
+              "text": "3  tripwire logs origin + target",
+              "tag": "recorded",
+              "tagColor": "green"
+            }
+          ]
+        },
+        {
+          "kind": "term",
+          "x": 104,
+          "y": 120,
+          "w": 364,
+          "h": 108,
+          "lines": [
+            {
+              "t": 2.2,
+              "type": "cmd",
+              "text": "curl https://example.com",
+              "cps": 22
+            },
+            {
+              "t": 3.2,
+              "type": "bad",
+              "text": "curl: (7) blocked \u2014 socket(AF_INET) denied by seccomp"
+            },
+            {
+              "t": 4.2,
+              "type": "dim",
+              "text": "logged: origin build.py \u00b7 target example.com:443"
+            },
+            {
+              "t": 5.0,
+              "type": "amber",
+              "text": "kind inet \u2192 network-attempts.jsonl \u2192 sandcastle report"
+            }
+          ],
+          "exit": {
+            "t": 6.0,
+            "text": "blocked",
+            "color": "red",
+            "x": 388,
+            "y": 222
+          }
+        }
+      ],
+      "dur": 7
     },
     {
       "label": "spec",
       "nav": "Spec",
       "title": "One sandcastle.json configures the run",
       "duration": 7,
-      "caption": { "t": 0.2, "text": "validated before save — in the CLI and the web UI" },
+      "caption": {
+        "t": 0.2,
+        "text": "validated before save \u2014 in the CLI and the web UI"
+      },
       "elements": [
-        { "kind": "code", "x": 104, "y": 44, "w": 364, "h": 166, "cps": 42,
+        {
+          "kind": "code",
+          "x": 104,
+          "y": 44,
+          "w": 364,
+          "h": 166,
+          "cps": 42,
           "lines": [
             "{",
             "  \"workdir\": \".\",",
@@ -70,98 +219,331 @@
             "  \"vm\": { \"enabled\": true, \"image\": \"disk.img\" }",
             "}"
           ],
-          "badges": [ { "t": 6.0, "text": "unknown keys rejected", "fg": "amber" } ] },
-        { "kind": "chips", "t": 6.2, "items": [
-          { "text": "gpu opt-in", "x": 104, "y": 230, "fg": "dim" },
-          { "text": "attribution opt-in", "x": 190, "y": 230, "fg": "dim" },
-          { "text": "vm opt-in", "x": 316, "y": 230, "fg": "dim" }
-        ] }
-      ]
+          "badges": [
+            {
+              "t": 6.0,
+              "text": "unknown keys rejected",
+              "fg": "amber"
+            }
+          ]
+        },
+        {
+          "kind": "chips",
+          "t": 6.2,
+          "items": [
+            {
+              "text": "gpu opt-in",
+              "x": 104,
+              "y": 230,
+              "fg": "dim"
+            },
+            {
+              "text": "attribution opt-in",
+              "x": 190,
+              "y": 230,
+              "fg": "dim"
+            },
+            {
+              "text": "vm opt-in",
+              "x": 316,
+              "y": 230,
+              "fg": "dim"
+            }
+          ]
+        }
+      ],
+      "dur": 7
     },
     {
       "label": "run",
       "nav": "Run",
-      "title": "sandcastle run — same lockdown as the CLI",
+      "title": "sandcastle run \u2014 same lockdown as the CLI",
       "duration": 6,
-      "caption": { "t": 0.2, "text": "exit codes tell you exactly what happened" },
+      "caption": {
+        "t": 0.2,
+        "text": "exit codes tell you exactly what happened"
+      },
       "elements": [
-        { "kind": "term", "x": 104, "y": 44, "w": 364, "h": 130, "lines": [
-          { "t": 0.6, "type": "cmd", "text": "sandcastle run -- ./sample_untrusted", "cps": 24 },
-          { "t": 1.6, "type": "bad", "text": "blocked: socket(AF_INET) → EPERM (seccomp layer)" },
-          { "t": 2.6, "type": "dim", "text": "origin: sample_untrusted · logged to report" },
-          { "t": 3.4, "type": "ok", "text": "run finished · exit 78 (strict saw an attempt)" }
-        ], "exit": { "t": 4.4, "text": "exit 78", "color": "red", "x": 392, "y": 166 } },
-        { "kind": "chips", "t": 4.8, "items": [
-          { "text": "exit 0 clean", "x": 104, "y": 190, "fg": "green" },
-          { "text": "exit 77 dep not approved", "x": 196, "y": 190, "fg": "amber" },
-          { "text": "exit 78 strict", "x": 352, "y": 190, "fg": "red" },
-          { "text": "exit 2 bad env/driver", "x": 104, "y": 212, "fg": "dim" }
-        ] }
-      ]
+        {
+          "kind": "term",
+          "x": 104,
+          "y": 44,
+          "w": 364,
+          "h": 130,
+          "lines": [
+            {
+              "t": 0.6,
+              "type": "cmd",
+              "text": "sandcastle run -- ./sample_untrusted",
+              "cps": 24
+            },
+            {
+              "t": 1.6,
+              "type": "bad",
+              "text": "blocked: socket(AF_INET) \u2192 EPERM (seccomp layer)"
+            },
+            {
+              "t": 2.6,
+              "type": "dim",
+              "text": "origin: sample_untrusted \u00b7 logged to report"
+            },
+            {
+              "t": 3.4,
+              "type": "ok",
+              "text": "run finished \u00b7 exit 78 (strict saw an attempt)"
+            }
+          ],
+          "exit": {
+            "t": 4.4,
+            "text": "exit 78",
+            "color": "red",
+            "x": 392,
+            "y": 166
+          }
+        },
+        {
+          "kind": "chips",
+          "t": 4.8,
+          "items": [
+            {
+              "text": "exit 0 clean",
+              "x": 104,
+              "y": 190,
+              "fg": "green"
+            },
+            {
+              "text": "exit 77 dep not approved",
+              "x": 196,
+              "y": 190,
+              "fg": "amber"
+            },
+            {
+              "text": "exit 78 strict",
+              "x": 352,
+              "y": 190,
+              "fg": "red"
+            },
+            {
+              "text": "exit 2 bad env/driver",
+              "x": 104,
+              "y": 212,
+              "fg": "dim"
+            }
+          ]
+        }
+      ],
+      "dur": 6
     },
     {
       "label": "gate",
       "nav": "Gate",
       "title": "Dependencies: fetched on host, with approval",
       "duration": 7,
-      "caption": { "t": 0.2, "text": "the dependency escape hatch — closed" },
+      "caption": {
+        "t": 0.2,
+        "text": "the dependency escape hatch \u2014 closed"
+      },
       "elements": [
-        { "kind": "term", "x": 104, "y": 44, "w": 364, "h": 104, "lines": [
-          { "t": 0.6, "type": "cmd", "text": "fetch pip requests --approved-by \"you\"", "cps": 26 },
-          { "t": 1.8, "type": "ok", "text": "downloaded on the HOST · hashed into manifest" },
-          { "t": 2.6, "type": "cmd", "text": "verify-cache", "cps": 22 },
-          { "t": 3.4, "type": "ok", "text": "cache matches manifest · approval logged" }
-        ] },
-        { "kind": "advice", "x": 104, "y": 162, "start": 4.2, "step": 0.4, "items": [
-          "inside the sandbox, pip/npm run offline vs the cache",
-          "anything not pre-approved fails fast: exit 77",
-          "verify-cache re-hashes everything — tamper-evident"
-        ] }
-      ]
+        {
+          "kind": "term",
+          "x": 104,
+          "y": 44,
+          "w": 364,
+          "h": 104,
+          "lines": [
+            {
+              "t": 0.6,
+              "type": "cmd",
+              "text": "fetch pip requests --approved-by \"you\"",
+              "cps": 26
+            },
+            {
+              "t": 1.8,
+              "type": "ok",
+              "text": "downloaded on the HOST \u00b7 hashed into manifest"
+            },
+            {
+              "t": 2.6,
+              "type": "cmd",
+              "text": "verify-cache",
+              "cps": 22
+            },
+            {
+              "t": 3.4,
+              "type": "ok",
+              "text": "cache matches manifest \u00b7 approval logged"
+            }
+          ]
+        },
+        {
+          "kind": "advice",
+          "x": 104,
+          "y": 162,
+          "start": 4.2,
+          "step": 0.4,
+          "items": [
+            "inside the sandbox, pip/npm run offline vs the cache",
+            "anything not pre-approved fails fast: exit 77",
+            "verify-cache re-hashes everything \u2014 tamper-evident"
+          ]
+        }
+      ],
+      "dur": 7
     },
     {
       "label": "vm",
       "nav": "VM",
       "title": "Need a real boundary? Spawn a VM, log in",
       "duration": 7,
-      "caption": { "t": 0.2, "text": "a user or agent logs in for testing & analysis" },
+      "caption": {
+        "t": 0.2,
+        "text": "a user or agent logs in for testing & analysis"
+      },
       "elements": [
-        { "kind": "term", "x": 104, "y": 44, "w": 364, "h": 140, "lines": [
-          { "t": 0.6, "type": "cmd", "text": "sandcastle vm start", "cps": 22 },
-          { "t": 1.6, "type": "ok", "text": "qemu · kvm on · pid 4242 — runs on the HOST" },
-          { "t": 2.6, "type": "cmd", "text": "sandcastle vm console", "cps": 22 },
-          { "t": 3.6, "type": "dim", "text": "login at the guest prompt (Ctrl-] detaches)" },
-          { "t": 4.4, "type": "cmd", "text": "sandcastle vm ssh -- uname -a", "cps": 22 },
-          { "t": 5.2, "type": "ok", "text": "Linux vm 6.8.0 x86_64" }
-        ], "exit": { "t": 6.0, "text": "vm up", "color": "green", "x": 400, "y": 176 } },
-        { "kind": "chips", "t": 6.0, "items": [
-          { "text": "vm spec section (ADR-013)", "x": 104, "y": 196, "fg": "lblue" },
-          { "text": "guest network: none by default", "x": 270, "y": 196, "fg": "dim" }
-        ] }
-      ]
+        {
+          "kind": "term",
+          "x": 104,
+          "y": 44,
+          "w": 364,
+          "h": 140,
+          "lines": [
+            {
+              "t": 0.6,
+              "type": "cmd",
+              "text": "sandcastle vm start",
+              "cps": 22
+            },
+            {
+              "t": 1.6,
+              "type": "ok",
+              "text": "qemu \u00b7 kvm on \u00b7 pid 4242 \u2014 runs on the HOST"
+            },
+            {
+              "t": 2.6,
+              "type": "cmd",
+              "text": "sandcastle vm console",
+              "cps": 22
+            },
+            {
+              "t": 3.6,
+              "type": "dim",
+              "text": "login at the guest prompt (Ctrl-] detaches)"
+            },
+            {
+              "t": 4.4,
+              "type": "cmd",
+              "text": "sandcastle vm ssh -- uname -a",
+              "cps": 22
+            },
+            {
+              "t": 5.2,
+              "type": "ok",
+              "text": "Linux vm 6.8.0 x86_64"
+            }
+          ],
+          "exit": {
+            "t": 6.0,
+            "text": "vm up",
+            "color": "green",
+            "x": 400,
+            "y": 176
+          }
+        },
+        {
+          "kind": "chips",
+          "t": 6.0,
+          "items": [
+            {
+              "text": "vm spec section (ADR-013)",
+              "x": 104,
+              "y": 196,
+              "fg": "lblue"
+            },
+            {
+              "text": "guest network: none by default",
+              "x": 270,
+              "y": 196,
+              "fg": "dim"
+            }
+          ]
+        }
+      ],
+      "dur": 7
     },
     {
       "label": "console",
       "nav": "Console",
-      "title": "sandcastle ui — drive it all from a browser",
+      "title": "sandcastle ui \u2014 drive it all from a browser",
       "duration": 7,
-      "caption": { "t": 0.2, "text": "same CLI code path — in your browser" },
+      "caption": {
+        "t": 0.2,
+        "text": "same CLI code path \u2014 in your browser"
+      },
       "elements": [
-        { "kind": "list", "x": 104, "y": 46, "start": 0.4, "step": 0.45, "rowH": 24, "tagX": 420,
+        {
+          "kind": "list",
+          "x": 104,
+          "y": 46,
+          "start": 0.4,
+          "step": 0.45,
+          "rowH": 24,
+          "tagX": 420,
           "rows": [
-            { "text": "Dashboard — probes, status, quick actions", "tag": "status", "tagColor": "green" },
-            { "text": "Sandbox spec — validated editor", "tag": "edit", "tagColor": "lblue" },
-            { "text": "Run — live output + exit code", "tag": "run", "tagColor": "amber" },
-            { "text": "VM — start/stop + serial console in browser", "tag": "vm", "tagColor": "lblue" },
-            { "text": "Reports — every blocked attempt, by origin", "tag": "report", "tagColor": "red" },
-            { "text": "Fetch gate — approve deps, verify cache", "tag": "gate", "tagColor": "green" }
-          ] },
-        { "kind": "callout", "x": 104, "y": 182, "w": 364, "h": 52, "border": "blue",
+            {
+              "text": "Dashboard \u2014 probes, status, quick actions",
+              "tag": "status",
+              "tagColor": "green"
+            },
+            {
+              "text": "Sandbox spec \u2014 validated editor",
+              "tag": "edit",
+              "tagColor": "lblue"
+            },
+            {
+              "text": "Run \u2014 live output + exit code",
+              "tag": "run",
+              "tagColor": "amber"
+            },
+            {
+              "text": "VM \u2014 start/stop + serial console in browser",
+              "tag": "vm",
+              "tagColor": "lblue"
+            },
+            {
+              "text": "Reports \u2014 every blocked attempt, by origin",
+              "tag": "report",
+              "tagColor": "red"
+            },
+            {
+              "text": "Fetch gate \u2014 approve deps, verify cache",
+              "tag": "gate",
+              "tagColor": "green"
+            }
+          ]
+        },
+        {
+          "kind": "callout",
+          "x": 104,
+          "y": 182,
+          "w": 364,
+          "h": 52,
+          "border": "blue",
           "lines": [
-            { "text": "$ sandcastle ui  →  http://127.0.0.1:8642/?token=…", "bold": true, "size": 10, "color": "bright" },
-            { "text": "loopback only · token required · mobile-friendly", "size": 9, "color": "dim" }
-          ] }
-      ]
+            {
+              "text": "$ sandcastle ui  \u2192  http://127.0.0.1:8642/?token=\u2026",
+              "bold": true,
+              "size": 10,
+              "color": "bright"
+            },
+            {
+              "text": "loopback only \u00b7 token required \u00b7 mobile-friendly",
+              "size": 9,
+              "color": "dim"
+            }
+          ]
+        }
+      ],
+      "dur": 7
     }
   ]
 }
