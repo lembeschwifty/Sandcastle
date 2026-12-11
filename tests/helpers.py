@@ -135,7 +135,7 @@ def sandbox_run(workdir, cmd, spec_overrides=None):
     if os.path.exists(report_file):
         os.remove(report_file)
 
-    proc = get_driver().run(spec, cmd)
+    proc = get_driver().run(spec, cmd, source_spec_path=spec_path)
     entries = report.read_entries(spec.report_dir)
     return proc, entries
 

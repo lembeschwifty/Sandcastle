@@ -14,8 +14,12 @@ Filter policy (defense in depth, layer 2 of 3):
     re-arrange its own isolation
   * ptrace, bpf, kexec, module loading, keyring, perf, process_vm_*,
     userfaultfd, open_by_handle_at, reboot/swap/acct and friends -> EPERM
+  * mknod/mknodat (device-node creation; the workload is uid 0 with
+    CAP_MKNOD in the userns) and io_uring_setup -> EPERM
   * clone() with any CLONE_NEW* flag -> EPERM; clone3 -> ENOSYS so glibc
     falls back to clone (which is then flag-checked)
+  * x32 ABI syscall numbers (nr | 0x40000000) -> KILL_PROCESS (the arch
+    gate passes x32, so the bit must be checked explicitly)
   * unknown architecture -> KILL_PROCESS (a wrong-arch binary cannot run
     around the filter)
 """
@@ -70,6 +74,9 @@ SYS = {
     "fspick": 433,
     "clone3": 435,
     "mount_setattr": 442,
+    "mknod": 133,
+    "mknodat": 259,
+    "io_uring_setup": 425,
     "seccomp": 317,
 }
 
@@ -91,6 +98,13 @@ CLONE_NS_MASK = (
     CLONE_NEWNS | CLONE_NEWCGROUP | CLONE_NEWUTS | CLONE_NEWIPC
     | CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNET
 )
+
+# x32 ABI: on CONFIG_X86_X32_ABI kernels the syscall number carries this
+# bit (nr | 0x40000000). The arch gate reports AUDIT_ARCH_X86_64 for x32
+# too, so without an explicit check every exact-match deny below would
+# fall through to ALLOW (League review 2026-12: proven with a BPF
+# interpreter — x32 mount/bpf/ptrace all returned ALLOW).
+X32_SYSCALL_BIT = 0x40000000
 
 EPERM = 1
 ENOSYS = 38
@@ -187,6 +201,16 @@ def default_denied() -> tuple:
         "setns", "perf_event_open", "open_by_handle_at", "process_vm_readv",
         "process_vm_writev", "userfaultfd", "bpf", "open_tree", "move_mount",
         "fsopen", "fsconfig", "fsmount", "fspick", "mount_setattr",
+        # device-node creation: the workload runs as uid 0 with CAP_MKNOD
+        # inside the userns, and the project's own mknod probe proves node
+        # creation works there; on device-cgroup-permissive hosts a raw
+        # disk node could then be opened. All of the sandbox's OWN mknods
+        # (launch.py _setup_dev/_setup_gpu) happen BEFORE the filter is
+        # installed, so denying them here is safe.
+        "mknod", "mknodat",
+        # io_uring worker threads can execute ops (incl. IORING_OP_SOCKET
+        # on >= 5.19) without the submitter's seccomp filter
+        "io_uring_setup",
     )
     return tuple(SYS[n] for n in names)
 
@@ -206,7 +230,7 @@ def build_filter(
     (ADR-011). The verdict is always deny (EPERM); the supervisor never
     CONTINUEs a call, so TOCTOU is impossible.
     """
-    if platform.machine() not in ("x86_64", "amd64"):
+    if platform.machine().lower() not in ("x86_64", "amd64"):
         raise UnsupportedArch(
             f"seccomp builder supports x86_64 only, found {platform.machine()}"
         )
@@ -219,6 +243,9 @@ def build_filter(
     a.jeq(AUDIT_ARCH_X86_64, jt=0, jf_l="kill")
     # syscall dispatch
     a.ld_abs(OFF_NR)
+    # x32 ABI: nr with the x32 bit set is not any canonical x86_64 number,
+    # so it must never reach the ALLOW fallthrough — kill the process.
+    a.jset(X32_SYSCALL_BIT, jt_l="kill", jf=0)
     a.jeq(SYS["socket"], jt_l="sock", jf=0)
     a.jeq(SYS["clone3"], jt_l="enosys", jf=0)
     a.jeq(SYS["clone"], jt_l="clonechk", jf=0)

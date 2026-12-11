@@ -40,9 +40,14 @@ def main() -> int:
 
     tmp = tempfile.mkdtemp(prefix="sc-smoke-")
 
-    # 1. version
+    # 1. version — the exe must self-identify as the SAME version as the
+    #    source tree it was built from; a stale binary fails the smoke
+    #    (League review: dist/ once held a 0.4.0 exe under a 0.5.0 tree)
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    from sandcastle import __version__ as expected_version
     p = run(exe, ["--version"], tmp)
-    ok &= check("--version", p.returncode == 0 and "sandcastle" in p.stdout,
+    ok &= check("--version", p.returncode == 0
+                and f"sandcastle {expected_version}" in p.stdout,
                 p.stdout.strip() or p.stderr.strip()[:120])
 
     # 2. probes: must not traceback; host-side probes present

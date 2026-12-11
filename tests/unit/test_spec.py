@@ -265,5 +265,58 @@ class VmValidationTests(unittest.TestCase):
         self.assertEqual(spec.vm_config["append"], "console=ttyS0")
 
 
+class MountNormalizationTests(unittest.TestCase):
+    """League review 2026-12 (H3/M5): mount targets are normalized before
+    the reserved-target check; "/" and leading "//" are rejected."""
+
+    def setUp(self):
+        self.workdir = make_workdir()
+
+    def test_mount_root_target_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw["filesystem"].update(
+                {"mounts": [{"host": self.workdir, "to": "/", "mode": "ro"}]}))
+
+    def test_mount_double_slash_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw["filesystem"].update(
+                {"mounts": [{"host": self.workdir, "to": "//proc", "mode": "ro"}]}))
+
+    def test_mount_dot_segments_normalized(self):
+        spec = load_with(self.workdir, lambda raw: raw["filesystem"].update(
+            {"mounts": [{"host": self.workdir, "to": "/./data", "mode": "ro"}]}))
+        self.assertEqual(spec.mounts[0].to, "/data")
+
+    def test_mount_reserved_after_normalization(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw["filesystem"].update(
+                {"mounts": [{"host": self.workdir, "to": "/proc/../proc",
+                             "mode": "ro"}]}))  # ".." rejected outright
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw["filesystem"].update(
+                {"mounts": [{"host": self.workdir, "to": "//work/x",
+                             "mode": "ro"}]}))
+
+    def test_version_bool_rejected(self):
+        # True == 1 would slip through a plain != check
+        with self.assertRaises(SpecError):
+            load_with(self.workdir, lambda raw: raw.update({"version": True}))
+
+    def test_limit_bool_rejected(self):
+        with self.assertRaises(SpecError):
+            load_with(self.workdir,
+                      lambda raw: raw["limits"].update({"processes": True}))
+
+
+class PathInsideTests(unittest.TestCase):
+    def test_path_inside(self):
+        from sandcastle.spec import path_inside
+        self.assertTrue(path_inside("/a/b/c", "/a/b"))
+        self.assertTrue(path_inside("/a/b", "/a/b"))
+        self.assertFalse(path_inside("/a/bc", "/a/b"))
+        self.assertFalse(path_inside("/other", "/a/b"))
+        self.assertFalse(path_inside("C:/x", "C:/y"))  # different roots
+
+
 if __name__ == "__main__":
     unittest.main()

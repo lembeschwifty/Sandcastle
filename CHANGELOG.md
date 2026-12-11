@@ -4,6 +4,42 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [Unreleased] — League of Robots review fixes (ADR-015)
+
+### Fixed
+- **seccomp x32 ABI bypass (High)**: the arch gate passes x32 binaries and
+  every deny was an exact JEQ, so `nr | 0x40000000` returned ALLOW (proven
+  with a BPF interpreter). The filter now JSETs the x32 bit to
+  KILL_PROCESS; new interpreter-based unit tests assert x32
+  mount/bpf/ptrace/socket are killed (`tests/unit/test_seccomp.py`).
+- **mknod/mknodat/io_uring_setup now denied (High)**: the workload is uid 0
+  with CAP_MKNOD in the userns; device-node creation and io_uring setup are
+  in `default_denied()` (all sandbox setup mknods happen pre-filter).
+- **Spec tampering via the rw workdir closed (Critical)**: the run-spec
+  snapshot is written into the private mkdtemp stage dir (not the workdir),
+  and the launcher re-binds the original spec file and the offline cache
+  READ-ONLY over their `/work` paths (`SANDCASTLE_SPEC_FILE`). `verify-cache`
+  now also flags cache files not in the manifest and non-regular entries
+  (symlinks). New SANDBOX_ONLY integration tests cover mount visibility,
+  spec read-only, cache read-only.
+- **Mount bind target fixed (High)**: `launch.py` bound spec mounts to
+  `os.path.join(root, m.to)` — absolute `to` discarded the root and bound
+  the HOST path pre-pivot. Now `root + to.lstrip("/")`; mount targets are
+  normalized (`posixpath.normpath`), `/` and leading `//` rejected, and
+  `version`/limits reject booleans.
+- **Fetch gate option injection closed (High)**: package strings reached
+  the pip/npm argv where options parse anywhere (a demonstrated
+  `--index-url=http://attacker/...` "package" redirected downloads into the
+  hash manifest). `depcache` now validates plain registry names per tool,
+  pins pip's `--index-url` to pypi.org, and rejects the rest as
+  DownloadError (exit 1, not a gate denial). A missing npm binary is now a
+  DownloadError instead of a gate denial (exit 77).
+- **Release integrity**: `tests/smoke_exe.py` asserts the exe's `--version`
+  equals the package `__version__`, so a stale binary fails the smoke.
+- The seccomp BPF builder tests now run on any x86_64 host (arch gate is
+  case-insensitive: Windows reports `AMD64`), so the filter bytes are
+  verified on Windows CI too.
+
 ## [0.5.0] - 2026-12-10 — installable executables (ADR-014, docs/packaging-plan.md)
 
 ### Added

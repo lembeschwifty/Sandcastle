@@ -7,8 +7,24 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 
 SPEC_FILENAME = "sandcastle.json"
+
+
+def path_inside(path: str, directory: str) -> bool:
+    """True when the absolute *path* lies inside the absolute *directory*.
+
+    Used to keep host-side trust anchors (the spec file, the offline
+    cache) outside the read-write reach of the sandbox when they live
+    under the workdir.
+    """
+    try:
+        return os.path.commonpath(
+            (os.path.abspath(path), os.path.abspath(directory))
+        ) == os.path.abspath(directory)
+    except ValueError:  # different drives (Windows) — never "inside"
+        return False
 
 DEFAULT_ENV_PASS = ("LANG", "LC_ALL", "TERM", "TZ")
 
@@ -98,7 +114,7 @@ class Spec:
     @property
     def mounts(self):
         return [
-            Mount(m["host"], m["to"], m["mode"])
+            Mount(m["host"], posixpath.normpath(m["to"]), m["mode"])
             for m in self.raw.get("filesystem", {}).get("mounts", [])
         ]
 
@@ -194,7 +210,10 @@ class Spec:
         if unknown:
             raise SpecError(f"unknown spec key(s): {', '.join(sorted(unknown))}")
 
-        if self.raw.get("version") != 1:
+        version = self.raw.get("version")
+        # bool is a subclass of int: True == 1 would slip through a plain
+        # != check, so reject bools explicitly
+        if isinstance(version, bool) or version != 1:
             raise SpecError("spec version must be 1")
 
         wd = self.raw.get("workdir", ".")
@@ -223,13 +242,21 @@ class Spec:
                 raise SpecError(f"filesystem.mounts[{i}] needs exactly host, to, mode")
             if m["mode"] not in MOUNT_MODES:
                 raise SpecError(f"filesystem.mounts[{i}].mode must be ro or rw")
-            if not isinstance(m["to"], str) or not m["to"].startswith("/"):
+            if (not isinstance(m["to"], str) or not m["to"].startswith("/")
+                    or m["to"].startswith("//")):
                 raise SpecError(f"filesystem.mounts[{i}].to must be an absolute path inside the sandbox")
+            # normalize before every check below: "/./etc", "//proc" and
+            # friends must not slip past the reserved-target comparison
+            norm_to = posixpath.normpath(m["to"])
             # traversal: ".." segments would escape the new root via join
             if ".." in m["to"].split("/"):
                 raise SpecError(f"filesystem.mounts[{i}].to must not contain '..'")
+            if norm_to == "/":
+                raise SpecError(
+                    f"filesystem.mounts[{i}].to / is reserved "
+                    f"for the sandbox itself")
             for reserved in RESERVED_MOUNT_TARGETS:
-                if m["to"] == reserved or m["to"].startswith(reserved + "/"):
+                if norm_to == reserved or norm_to.startswith(reserved + "/"):
                     raise SpecError(
                         f"filesystem.mounts[{i}].to {m['to']} is reserved "
                         f"for the sandbox itself")
@@ -246,7 +273,7 @@ class Spec:
         for key, value in limits.items():
             if key not in _LIMIT_KEYS:
                 raise SpecError(f"unknown limit: {key}")
-            if not isinstance(value, int) or value < 0:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise SpecError(f"limits.{key} must be a non-negative integer")
 
         env = self.raw.get("env", {})

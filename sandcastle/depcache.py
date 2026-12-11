@@ -16,12 +16,49 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 
 MANIFEST = "manifest.json"
 SCRUTINY = "dep-scrutiny.json"
+
+# Package-name allowlists (League review H4): package strings are appended
+# to the pip/npm argv, and both tools parse options anywhere in argv — a
+# "package" of "--index-url=http://attacker/simple" silently redirects the
+# download and the artifacts then get hash-blessed into the manifest.
+# Only plain registry names (with optional version pins) are accepted;
+# anything starting with "-", containing whitespace, ":", "@" URLs,
+# or shell metacharacters is rejected before the subprocess is built.
+_PIP_NAME = re.compile(
+    r"^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?"      # name
+    r"(\[[A-Za-z0-9._,-]+\])?"                        # extras
+    r"(==[A-Za-z0-9._!+-]+)?$"                         # exact pin
+)
+_NPM_NAME = re.compile(
+    r"^(@[A-Za-z0-9._-]+/)?"                           # optional scope
+    r"[A-Za-z0-9._-]+"                                 # name
+    r"(@[A-Za-z0-9._~+-]+)?$"                          # optional version
+)
+
+DEFAULT_PIP_INDEX = "https://pypi.org/simple"
+
+
+def validate_package_names(tool: str, pkgs: list) -> None:
+    """Reject anything that is not a plain registry package name.
+
+    Raises DownloadError (a usage/environment error, exit 1 — NOT a gate
+    denial, exit 77) so option-injection attempts fail loudly.
+    """
+    pattern = _PIP_NAME if tool == "pip" else _NPM_NAME
+    for p in pkgs:
+        if not isinstance(p, str) or not pattern.match(p):
+            raise DownloadError(
+                f"invalid {tool} package name: {p!r} — pass plain package "
+                "names only (options, URLs, and version specifiers other "
+                "than '==<version>' are not allowed)"
+            )
 
 
 class GateError(RuntimeError):
@@ -106,6 +143,7 @@ def _record(cache: str, tool: str, pkgs: list, approved_by: str) -> dict:
 def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -> dict:
     """Host-side (never sandboxed): pip download into the offline cache."""
     _gate(approved_by)
+    validate_package_names("pip", pkgs)
     os.makedirs(cache, exist_ok=True)
     from . import _frozen
     try:
@@ -114,6 +152,9 @@ def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -
         raise DownloadError(str(exc)) from exc
     if no_deps:
         argv.append("--no-deps")
+    # pin the index explicitly: a pip.conf / PIP_INDEX_URL redirect must
+    # not change where gated artifacts come from
+    argv += ["--index-url", DEFAULT_PIP_INDEX]
     argv.extend(pkgs)
     proc = subprocess.run(argv, check=False)
     if proc.returncode != 0:
@@ -124,9 +165,11 @@ def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -
 def fetch_npm(pkgs: list, cache: str, approved_by: str) -> dict:
     """Host-side: npm pack into the offline cache."""
     _gate(approved_by)
+    validate_package_names("npm", pkgs)
     import shutil
     if shutil.which("npm") is None:
-        raise GateError("npm not found on PATH")
+        # a missing tool is an environment error, not a gate denial
+        raise DownloadError("npm not found on PATH")
     os.makedirs(cache, exist_ok=True)
     argv = ["npm", "pack", "--pack-destination", cache, *pkgs]
     proc = subprocess.run(argv, check=False)
@@ -142,12 +185,25 @@ def verify(cache: str) -> list:
     manifest = _load_json(manifest_path, None)
     if manifest is None:
         return [f"no manifest at {manifest_path}"]
+    known = set()
     for entry in manifest["entries"]:
+        known.add(entry["file"])
         full = os.path.join(cache, entry["file"])
-        if not os.path.isfile(full):
-            problems.append(f"missing: {entry['file']}")
+        if os.path.islink(full) or not os.path.isfile(full):
+            problems.append(f"missing or not a regular file: {entry['file']}")
             continue
         digest = sha256_file(full)
         if digest != entry["sha256"]:
             problems.append(f"hash mismatch: {entry['file']} (expected {entry['sha256']}, found {digest})")
+    # files that appeared in the cache WITHOUT going through the gate are
+    # exactly as dangerous as modified ones: pip --no-index --find-links
+    # would install them (League review M16)
+    for name in sorted(os.listdir(cache)):
+        if name in (MANIFEST, SCRUTINY) or name.endswith(".tmp"):
+            continue
+        full = os.path.join(cache, name)
+        if os.path.islink(full) or not os.path.isfile(full):
+            problems.append(f"unexpected non-regular file in cache: {name}")
+        elif name not in known:
+            problems.append(f"unexpected file not in manifest: {name}")
     return problems

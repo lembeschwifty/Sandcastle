@@ -403,6 +403,61 @@ pinned CPython 3.12).
 **Status:** accepted (owner, Dec 2026 — "commit to main and start the
 packaging milestones").
 
+## ADR-015: League review hardening (Dec 2026) — seccomp x32/mknod, spec trust anchors, mount join, fetch names
+
+**Context.** A full League of Robots review of v0.5.0 (seven roles, read-only,
+evidence-backed; supervisor report Dec 2026) found one Critical and several
+Highs in the enforcement core. All fixes below are in; the ones that touch
+the lockdown are covered by new unit tests that run on every OS (the BPF
+builder tests now execute on Windows too) and by SANDBOX_ONLY integration
+tests that run on Linux CI.
+
+**Decisions.**
+
+1. **x32 ABI is killed, not allowed** (H1). The arch gate reports
+   `AUDIT_ARCH_X86_64` for x32 binaries too, and every deny was an exact
+   `JEQ`, so `nr | 0x40000000` fell through to ALLOW (proven with a BPF
+   interpreter over the assembled program). `build_filter` now emits
+   `JSET 0x40000000 -> KILL_PROCESS` right after loading the syscall
+   number; `tests/unit/test_seccomp.py` executes the program in a mini
+   interpreter and asserts x32 mount/bpf/ptrace/socket are KILLed.
+2. **mknod/mknodat/io_uring_setup are denied** (H2). The workload is uid 0
+   with CAP_MKNOD inside the userns and the `mknod` probe proves node
+   creation works there; on device-cgroup-permissive hosts a raw-disk
+   node could then be opened. All of the sandbox's own mknods
+   (`_setup_dev`, `_setup_gpu`) happen before the filter is installed,
+   so denying them is safe. io_uring is denied because its worker threads
+   can execute ops without the submitter's filter.
+3. **Spec trust anchors are read-only inside the sandbox** (C1). The
+   run-spec snapshot is written into the private `mkdtemp` stage dir
+   (never the rw workdir), and the launcher re-binds the original spec
+   file and the offline cache READ-ONLY over their `/work` paths when
+   they live under the workdir (driver passes the spec path via
+   `SANDCASTLE_SPEC_FILE`). A workload therefore cannot rewrite the spec
+   that authorizes the next run nor poison the fetch cache through
+   `/work`. `verify-cache` additionally flags any cache file not in the
+   manifest and any non-regular entry (symlinks).
+4. **Spec mounts bind inside the new root** (H3). The bind target was
+   `os.path.join(root, m.to)` with absolute `m.to`, which discards `root`
+   and binds the HOST path pre-pivot. Fixed to `root + m.to.lstrip("/")`;
+   targets are `posixpath.normpath`-normalized in validation, `/` and
+   leading `//` are rejected, and `version`/limits reject bools (`True
+   == 1`). A SANDBOX_ONLY integration test asserts mounted content is
+   visible at the target inside the sandbox.
+5. **Fetch accepts plain registry names only** (H4). Package strings
+   reached the pip/npm argv where options parse anywhere; a demonstrated
+   `--index-url=http://attacker/...` "package" redirected downloads and
+   got the artifacts sha256-blessed into the manifest. `depcache` now
+   validates names against per-tool allowlists (PEP 508-ish for pip,
+   scope/name@version for npm), rejects anything else as a
+   `DownloadError` (exit 1, not a gate denial), and pins pip's index to
+   `https://pypi.org/simple` explicitly.
+6. **The smoke test asserts the exe's version equals the package version**
+   (release integrity): a stale `dist/` binary now fails
+   `tests/smoke_exe.py` instead of passing.
+
+**Status:** accepted (owner, Dec 2026 — "proceed" on the League top-5).
+
 ## Known limitations (honest, by standing order)
 
 - Shared kernel: sandbox containment is not 0-day defense. The opt-in

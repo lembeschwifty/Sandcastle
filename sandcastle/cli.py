@@ -65,7 +65,7 @@ def _prepare_workdir(spec: Spec) -> None:
 
 
 def _cmd_run(args) -> int:
-    spec = _load_spec(args)
+    spec, spec_path = _load_spec_with_path(args)
     _prepare_workdir(spec)
     driver = get_driver()
     cmd = list(args.command)
@@ -73,7 +73,7 @@ def _cmd_run(args) -> int:
         cmd = cmd[1:]
     if not cmd:
         raise SpecError("run requires a command after --")
-    proc = driver.run(spec, cmd)
+    proc = driver.run(spec, cmd, source_spec_path=spec_path)
     entries = report.read_entries(spec.report_dir)
     summary = report.aggregate(entries)
     if summary["count"]:
@@ -84,13 +84,13 @@ def _cmd_run(args) -> int:
 
 
 def _cmd_shell(args) -> int:
-    spec = _load_spec(args)
+    spec, spec_path = _load_spec_with_path(args)
     _prepare_workdir(spec)
     driver = get_driver()
     shell = spec.env_set.get("SHELL") or os.environ.get("SHELL") or "/bin/bash"
     if not os.path.exists(shell):
         shell = "/bin/sh"
-    proc = driver.run(spec, [shell])
+    proc = driver.run(spec, [shell], source_spec_path=spec_path)
     entries = report.read_entries(spec.report_dir)
     summary = report.aggregate(entries)
     if summary["count"]:

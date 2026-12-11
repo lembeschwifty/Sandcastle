@@ -110,7 +110,7 @@ run, on the host, and only with your recorded approval:
 python3 -m sandcastle.cli fetch pip requests --approved-by "you"
 ```
 
-Each download is hashed into a manifest and logged for review. Inside
+Each download is hashed into a manifest and logged for review. Package arguments must be plain registry names (optionally `==<version>` for pip, `@<version>` for npm) — options and URLs are rejected before any subprocess runs, and pip's index is pinned to pypi.org. Inside
 the sandbox, pip and npm run offline against that cache and fail fast
 (exit 77) on anything you didn't pre-approve. `verify-cache` re-hashes
 the cache so tampering is detectable. See
@@ -211,7 +211,8 @@ with the executable.
 
 | Key | Meaning |
 |---|---|
-| `workdir` | Host directory the sandbox runs in; mounted writable at `/work`. |
+| `version` | Spec format version; must be `1` (written by `init`). Required. |
+| `workdir` | Host directory the sandbox runs in; mounted writable at `/work`. The spec file itself and the offline cache are re-bound read-only inside the sandbox, so a workload cannot rewrite the spec or poison the cache through `/work`. |
 | `network.mode` | `off` (default: no network at all) or `loopback` (AF_INET allowed to 127.x only — local services become reachable from inside). |
 | `network.strict` | `true` fails the run (exit 78) on any network attempt. |
 | `filesystem.mounts` | Extra host paths to bind in, each read-only or read-write. `..` escapes and reserved targets are rejected. |

@@ -309,6 +309,66 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertIn("All probes passed", proc.stdout)
 
+    # -- League review 2026-12 (H3, C1) ------------------------------------
+
+    def test_spec_mount_lands_inside_sandbox(self):
+        # H3 regression: the bind target must be root+to, not the absolute
+        # host path (os.path.join(root, "/data") == "/data" pre-pivot)
+        host_dir = os.path.join(self.workdir, "hostdata")
+        os.makedirs(host_dir)
+        with open(os.path.join(host_dir, "hello.txt"), "w") as fh:
+            fh.write("mount-ok")
+        code = (
+            "with open('/data/hello.txt') as fh:\n"
+            "    r = fh.read()\n"
+            "with open('/work/out.txt', 'w') as fh:\n"
+            "    fh.write(r)\n"
+        )
+        self._script("readmount.py", code)
+        proc, _ = sandbox_run(self.workdir, ["python3", "readmount.py"],
+                              spec_overrides={"filesystem": {"mounts": [
+                                  {"host": host_dir, "to": "/data",
+                                   "mode": "ro"}]}})
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(self._read("out.txt"), "mount-ok")
+
+    def test_spec_file_read_only_inside_sandbox(self):
+        # C1: the spec lives in the rw workdir but is re-bound read-only
+        # over /work/sandcastle.json, so a workload cannot rewrite the
+        # spec that authorizes the next run
+        code = (
+            "try:\n"
+            "    open('/work/sandcastle.json', 'w').write('{}')\n"
+            "    result = 'WRITABLE-BAD'\n"
+            "except OSError:\n"
+            "    result = 'RO-OK'\n"
+            "with open('/work/specro.txt', 'w') as fh:\n"
+            "    fh.write(result)\n"
+        )
+        self._script("writespec.py", code)
+        proc, _ = sandbox_run(self.workdir, ["python3", "writespec.py"])
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(self._read("specro.txt"), "RO-OK")
+
+    def test_cache_read_only_via_work_path(self):
+        # C1/M16: the offline cache is ro-bound at /var/cache/sandcastle;
+        # its /work/.sandcastle/cache shadow must be read-only too
+        cache = os.path.join(self.workdir, ".sandcastle", "cache")
+        os.makedirs(cache, exist_ok=True)
+        code = (
+            "try:\n"
+            "    open('/work/.sandcastle/cache/poison.whl', 'wb').write(b'x')\n"
+            "    result = 'WRITABLE-BAD'\n"
+            "except OSError:\n"
+            "    result = 'RO-OK'\n"
+            "with open('/work/cachero.txt', 'w') as fh:\n"
+            "    fh.write(result)\n"
+        )
+        self._script("writecache.py", code)
+        proc, _ = sandbox_run(self.workdir, ["python3", "writecache.py"])
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(self._read("cachero.txt"), "RO-OK")
+
 
 if __name__ == "__main__":
     unittest.main()

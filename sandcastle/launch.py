@@ -37,7 +37,7 @@ import struct
 import sys
 
 from . import gpu, mounts, notify, seccomp
-from .spec import Spec
+from .spec import Spec, path_inside
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -274,11 +274,34 @@ def main(argv) -> int:
     # 7. workdir (rw) + extra mounts from the spec
     _makedirs(os.path.join(root, "work"))
     mounts.bind(spec.workdir, os.path.join(root, "work"))
+    # 7.5. trust anchors that live inside the workdir (the spec file that
+    #      authorized this run, the offline dependency cache) are re-bound
+    #      READ-ONLY over their /work paths: the rw workdir mount must not
+    #      let a workload rewrite the spec for the NEXT run or poison the
+    #      fetch cache (League review C1). The driver passes the original
+    #      spec path via SANDCASTLE_SPEC_FILE.
+    protected = []
+    spec_file_env = os.environ.get("SANDCASTLE_SPEC_FILE")
+    if spec_file_env and os.path.exists(spec_file_env):
+        protected.append(spec_file_env)
+    if os.path.isdir(spec.cache_dir):
+        protected.append(spec.cache_dir)
+    for p in protected:
+        if not path_inside(p, spec.workdir):
+            continue
+        target = os.path.join(root, WORK.lstrip("/"),
+                              os.path.relpath(p, spec.workdir))
+        _makedirs(os.path.dirname(target))
+        mounts.bind(os.path.realpath(p), target, ro=True)
     for m in spec.mounts:
         host = m.host if os.path.isabs(m.host) else os.path.abspath(
             os.path.join(spec.base_dir, m.host))
+        # m.to is absolute: os.path.join would discard root — strip the
+        # slash so the bind lands INSIDE the new root, never on the host
+        # path pre-pivot (League review H3)
         _makedirs(os.path.join(root, m.to.lstrip("/")))
-        mounts.bind(host, os.path.join(root, m.to), ro=(m.mode == "ro"))
+        mounts.bind(host, os.path.join(root, m.to.lstrip("/")),
+                    ro=(m.mode == "ro"))
 
     # 8. offline dependency cache (read-only)
     if os.path.isdir(spec.cache_dir):

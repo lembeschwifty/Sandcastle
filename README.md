@@ -59,7 +59,7 @@ on the host, and only with your recorded approval:
 python3 -m sandcastle.cli fetch pip <package> --approved-by "<your name>"
 ```
 
-Each download is hashed into a manifest and logged for review. Inside
+Each download is hashed into a manifest and logged for review. Only plain package names are accepted (options/URLs are rejected). Inside
 the sandbox, pip and npm run offline against that cache and fail fast
 on anything you didn't pre-approve. `verify-cache` re-hashes the cache
 so tampering is detectable.
@@ -103,7 +103,8 @@ others.
 
 Runs are configured by a `sandcastle.json` file. The keys you'll use:
 
-- `workdir` — the directory the sandbox runs in (writable at `/work`)
+- `version` — spec format version; must be `1`
+- `workdir` — the directory the sandbox runs in (writable at `/work`; the spec file and offline cache are re-bound read-only inside the sandbox)
 - `network.mode` — `off` (the default) or `loopback` (127.x only)
 - `network.strict` — fail the run on any network attempt
 - `filesystem.mounts` — extra host paths to bind in, each read-only or

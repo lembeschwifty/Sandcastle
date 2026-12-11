@@ -95,8 +95,15 @@ class LinuxDriver:
             return False, "util-linux 'unshare' not found on PATH"
         return True, "ok"
 
-    def run(self, spec: Spec, cmd: list, extra_env: "dict | None" = None):
-        """Run cmd inside the sandbox; returns CompletedProcess."""
+    def run(self, spec: Spec, cmd: list, extra_env: "dict | None" = None,
+            source_spec_path: "str | None" = None):
+        """Run cmd inside the sandbox; returns CompletedProcess.
+
+        ``source_spec_path`` is the original sandcastle.json on the host;
+        it is passed to the launcher via SANDCASTLE_SPEC_FILE so the
+        launcher can re-bind it read-only inside the sandbox when it
+        lives under the workdir (League review C1).
+        """
         ok, why = self.available()
         if not ok:
             raise DriverError(f"linux driver unavailable: {why}")
@@ -115,9 +122,13 @@ class LinuxDriver:
                 "still attributes Python-level attempts")
 
         import json
-        # The run-spec is written into workdir/.sandcastle/, so relative
-        # paths in the original spec would resolve against the wrong
-        # base_dir inside the sandbox: absolutize them here.
+        # The private stage dir is created first: the run-spec snapshot is
+        # written INTO it, never into the read-write workdir — a sandboxed
+        # workload must not be able to rewrite the spec that authorizes
+        # its own or the next run (League review C1). Relative paths in
+        # the original spec would also resolve against the wrong base_dir
+        # inside the sandbox, so absolutize them here.
+        stage = tempfile.mkdtemp(prefix="sandcastle-stage-")
         data = dict(spec.raw)
         data["workdir"] = spec.workdir
         data["filesystem"] = {
@@ -131,7 +142,7 @@ class LinuxDriver:
                 )
             ]
         }
-        spec_path = os.path.join(spec.report_dir, ".spec-run.json")
+        spec_path = os.path.join(stage, ".spec-run.json")
         with open(spec_path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
 
@@ -145,7 +156,6 @@ class LinuxDriver:
             extra_env["SANDCASTLE_GPU_STRATEGY"] = gpu_plan["strategy"]
 
         from .. import _frozen
-        stage = tempfile.mkdtemp(prefix="sandcastle-stage-")
         inner = _frozen.module_argv("launch", "__launch") + [
             spec_path, stage, "--", *cmd]
         argv = ["unshare", *gpu_plan["flags"], *inner]
@@ -153,6 +163,8 @@ class LinuxDriver:
         env = dict(os.environ)
         repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
+        if source_spec_path:
+            env["SANDCASTLE_SPEC_FILE"] = os.path.abspath(source_spec_path)
         if extra_env:
             env.update(extra_env)
 
