@@ -4,6 +4,37 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [Unreleased] — beach dashboard (ADR-016)
+
+### Added
+- `sandcastle desktop` and `Sandcastle.cmd`: the dashboard in its own
+  window, with nothing to install beyond Python.
+- Live overview: processor, memory, graphics and disk load with five
+  minutes of history, and (Windows) Hyper-V machines and WSL distributions.
+- View-only sharing on the local network (ADR-016): `ui --lan`, on by
+  default in `desktop`, or from the Sharing page. Separate server, QR or
+  code pairing, rate-limited.
+- The Run page says so when this computer can't run sandboxes (they need
+  Linux) instead of failing after the click.
+- The opt-in VM (ADR-013) has its own page in the new design and appears on
+  the overview as one more sandcastle.
+
+### Changed
+- The dashboard has a new responsive beach interface in light and dark:
+  the sky follows the clock and the tide follows processor load. It holds
+  still in the background and when the system asks for reduced motion.
+
+### Fixed
+- Opening the VM console on a host without unix sockets, or after the
+  hypervisor's socket went away, returns a clear error.
+- The startup link could go missing: the host probes captured standard
+  output for the whole process while they ran.
+- Any run whose spec lists extra folders (`filesystem.mounts`) crashed
+  before starting; it now mounts them.
+- The session token is no longer written to the request log.
+- A malformed line in `network-attempts.jsonl`, which the workload can
+  write to, no longer breaks the report.
+
 ## [Unreleased] — League of Robots review fixes (ADR-015)
 
 ### Fixed
