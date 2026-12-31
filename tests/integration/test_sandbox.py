@@ -10,6 +10,7 @@ import subprocess
 import sys
 import unittest
 
+from sandcastle.spec import Spec
 from tests.helpers import (SANDBOX_ONLY, make_workdir, run_cli,
                            sandbox_run, write_spec)
 
@@ -240,18 +241,16 @@ class SandboxTests(unittest.TestCase):
                 "outer sandbox forbids pip; offline-pip path is verified "
                 "by design and on the gate commands")
         from tests.helpers import build_tinydemo_wheel
-        cache = os.path.join(self.workdir, ".sandcastle", "cache")
+        cache = Spec.load(os.path.join(
+            self.workdir, "sandcastle.json")).cache_dir
         os.makedirs(cache, exist_ok=True)
         build_tinydemo_wheel(cache)
         code = (
             "import subprocess, sys\n"
             "rc = subprocess.call([sys.executable, '-m', 'pip', 'install', "
             "'tinydemo', '--quiet'])\n"
-            "import importlib\n"
-            "ok = False\n"
-            "if rc == 0:\n"
-            "    ok = importlib.import_module('tinydemo').__version__ == "
-            "'0.0.1'\n"
+            "ok = subprocess.call([sys.executable, '-c', 'import tinydemo'])"
+            " == 0\n"
             "with open('/work/pip.txt', 'w') as fh:\n"
             "    fh.write(f'rc={rc} imported={ok}')\n"
         )
@@ -350,14 +349,13 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(self._read("specro.txt"), "RO-OK")
 
-    def test_cache_read_only_via_work_path(self):
-        # C1/M16: the offline cache is ro-bound at /var/cache/sandcastle;
-        # its /work/.sandcastle/cache shadow must be read-only too
-        cache = os.path.join(self.workdir, ".sandcastle", "cache")
+    def test_cache_read_only(self):
+        cache = Spec.load(os.path.join(
+            self.workdir, "sandcastle.json")).cache_dir
         os.makedirs(cache, exist_ok=True)
         code = (
             "try:\n"
-            "    open('/work/.sandcastle/cache/poison.whl', 'wb').write(b'x')\n"
+            "    open('/var/cache/sandcastle/poison.whl', 'wb').write(b'x')\n"
             "    result = 'WRITABLE-BAD'\n"
             "except OSError:\n"
             "    result = 'RO-OK'\n"

@@ -265,7 +265,8 @@ def mknod_capable() -> bool:
         # frozen exe: no -c/-m; use the hidden entry point instead
         argv = [*ns, *_frozen.module_argv("gpu", "__mknod")]
         try:
-            proc = subprocess.run(argv, capture_output=True, timeout=60)
+            proc = subprocess.run(argv, capture_output=True, timeout=60,
+                                  **_frozen.child_options())
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return False
         return proc.returncode == 0
@@ -282,11 +283,10 @@ def mknod_capable() -> bool:
         "    except OSError:\n"
         "        sys.exit(1)\n"
     )
-    env = dict(os.environ)
-    env["PYTHONPATH"] = repo_root + os.pathsep + env.get("PYTHONPATH", "")
     argv = [*ns, sys.executable, "-c", probe]
     try:
-        proc = subprocess.run(argv, capture_output=True, timeout=60, env=env)
+        proc = subprocess.run(argv, capture_output=True, timeout=60,
+                              **_frozen.child_options())
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
         return False
     return proc.returncode == 0

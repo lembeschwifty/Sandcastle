@@ -13,7 +13,8 @@ no setuid helpers, nothing running in the background.
 
 ```bash
 python3 -m sandcastle.cli probes      # check your host can run sandboxes
-python3 -m sandcastle.cli init        # create a starter sandcastle.json
+python3 -m sandcastle.cli init        # create sandcastle.json and workspace/
+# put build_script.py in workspace/, the only folder the sandbox gets
 python3 -m sandcastle.cli run -- python3 build_script.py
 python3 -m sandcastle.cli report      # see what tried to reach the network
 ```
@@ -127,7 +128,7 @@ ended. It never sees commands, output, folders, packages, or the spec.
 Runs are configured by a `sandcastle.json` file. The keys you'll use:
 
 - `version` — spec format version; must be `1`
-- `workdir` — the directory the sandbox runs in (writable at `/work`; the spec file and offline cache are re-bound read-only inside the sandbox)
+- `workdir` — the directory the sandbox runs in (writable at `/work`; the spec file is read-only inside the sandbox). Don't share Sandcastle's own folder or your whole home folder; it refuses
 - `network.mode` — `off` (the default) or `loopback` (127.x only)
 - `network.strict` — fail the run on any network attempt
 - `filesystem.mounts` — extra host paths to bind in, each read-only or
@@ -211,12 +212,14 @@ an agent can log into for interactive testing and analysis:
 
 - `image` (required when enabled) — a bootable disk image; `kernel`,
   `initrd`, `append` optionally boot a kernel directly.
-- `network` — `none` (default: the guest has no network) or `user`
-  (QEMU user-mode NAT: the guest reaches out **through the host** — a
-  trust decision, like a spec mount). With `user`, `ssh_port` forwards
+- `network` — `none` (default: the guest has no network), `user` (sealed: only
+  the ssh login gets in, nothing gets out) or `internet` (the guest can
+  reach the internet, your local network **and services on this
+  computer**, a trust decision). With the last two, `ssh_port` forwards
   `127.0.0.1:<port>` on the host to guest port 22, loopback only.
-- KVM is probed per run (`/dev/kvm`); without it the VM runs under TCG
-  software emulation — slower, same guest↔host isolation.
+- KVM is probed per run (`/dev/kvm`); without it the VM is refused,
+  because software emulation is slow and not a security boundary. For a
+  guest you trust, `"allow_emulation": true` permits it.
 
 ```bash
 python3 -m sandcastle.cli vm start     # spawn in the background

@@ -6,15 +6,19 @@ Sequence (each step is a lockdown layer; failure is fatal, never silent):
   3. bind-mount the essentials read-only (/usr, /bin, /lib, /lib64, /sbin, /etc)
   4. build a fresh /dev (tmpfs + mknod, fallback: read-only host /dev bind)
   5. mount a fresh /proc for this pid namespace
+     (kernel settings in it read-only)
   6. fresh tmpfs /tmp (scratch space, vanishes with the sandbox)
-  7. bind the declared workdir at /work (read-write) + declared extra mounts
+  7. bind the declared workdir at /work (read-write) + declared extra mounts;
+     no symlink a sandbox could have planted is ever followed (ADR-017)
   8. bind the offline dependency cache at /var/cache/sandcastle (read-only)
-  9. install the network tripwire shim at /opt/sandcastle/shim
- 10. pivot_root into the new root, then detach the old (host) root entirely
+  9. install the network tripwire shim and its one-way report pipe
+ 10. pivot_root into the new root, detach the old (host) root entirely and
+     make the new root itself read-only
  11. bring loopback up (the only interface in the namespace)
  12. apply rlimits from the spec
  13. rebuild the environment from scratch (host secrets never enter)
- 14. apply the seccomp filter (irreversible; done last so setup can mount)
+ 14. give up every capability, then apply the seccomp filter (both
+     irreversible; done last so setup can mount)
  15. exec the workload as pid 1 — or, with attribution.native (ADR-011),
      fork the workload as a supervised child and run the user-notify
      supervisor as pid 1 instead (deny-only, fail-closed, keep-alive)
@@ -25,6 +29,7 @@ try:
     import fcntl
 except ImportError:  # non-Linux: stage-2 only ever runs inside namespaces
     fcntl = None
+import ctypes
 import os
 try:
     import resource
@@ -36,10 +41,9 @@ import stat
 import struct
 import sys
 
-from . import gpu, mounts, notify, seccomp
-from .spec import Spec, path_inside
+from . import gpu, mounts, notify, safepath, seccomp
+from .spec import Spec
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIM_SOURCE = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                            "resources", "sitecustomize.py")
 
@@ -47,7 +51,18 @@ ESSENTIALS_RO = ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc")
 CACHE_MOUNT = "/var/cache/sandcastle"
 SHIM_DIR = "/opt/sandcastle/shim"
 WORK = "/work"
-REPORT_INSIDE = "/work/.sandcastle/network-attempts.jsonl"
+REPORT_INSIDE = "/opt/sandcastle/report"
+REPORT_PIPE = "report"  # name in the stage dir; the driver reads it
+
+# Host files under /etc that only root may read. An ordinary user's sandbox
+# cannot open them anyway; one started by root could.
+PRIVATE_ETC = ("shadow", "shadow-", "gshadow", "gshadow-", "sudoers",
+               "sudoers.d", "ssh", "ssl/private", "krb5.keytab",
+               "NetworkManager/system-connections")
+# Parts of /proc that change the machine rather than a process. Started by
+# root, a sandbox could otherwise write core_pattern and have the kernel
+# run a program outside it.
+PROC_READ_ONLY = ("sys", "sysrq-trigger", "irq", "bus", "fs", "acpi", "scsi")
 
 SIOCGIFFLAGS = 0x8913
 SIOCSIFFLAGS = 0x8914
@@ -107,6 +122,24 @@ def _setup_dev(root: str) -> None:
 def _setup_proc(root: str) -> None:
     _makedirs(os.path.join(root, "proc"))
     mounts.mount("proc", os.path.join(root, "proc"), "proc", 0, None)
+    for name in PROC_READ_ONLY:
+        path = os.path.join(root, "proc", name)
+        if os.path.exists(path):
+            mounts.bind(path, path, ro=True)
+
+
+def _hide_private_etc(root: str) -> None:
+    """Cover the host's password and key files with empty ones."""
+    blank = os.path.join(root, "opt/sandcastle/blank")
+    _makedirs(os.path.join(blank, "dir"))
+    with open(os.path.join(blank, "file"), "w"):
+        pass
+    for name in PRIVATE_ETC:
+        path = os.path.join(root, "etc", name)
+        if os.path.islink(path) or not os.path.exists(path):
+            continue
+        kind = "dir" if os.path.isdir(path) else "file"
+        mounts.bind(os.path.join(blank, kind), path, ro=True)
 
 
 def _setup_tmp(root: str) -> None:
@@ -154,6 +187,68 @@ def _install_shim(root: str) -> None:
         out.write(data)
 
 
+def _bind(root: str, source_fd: int, inside_path: str, ro: bool) -> None:
+    """Bind an already checked host file or folder below the new root."""
+    kind = "dir" if stat.S_ISDIR(os.fstat(source_fd).st_mode) else "file"
+    target = safepath.open_target(root, inside_path, create=kind)
+    try:
+        mounts.bind(safepath.fd_path(source_fd), safepath.fd_path(target))
+    finally:
+        os.close(target)
+    if ro:
+        # reopened: the first descriptor is what the new mount now covers
+        target = safepath.open_target(root, inside_path)
+        try:
+            mounts.set_readonly(safepath.fd_path(target))
+        finally:
+            os.close(target)
+
+
+def _mount_folders(root: str, spec: Spec, zones: list) -> list:
+    """Bind the workdir and extra mounts; returns the writable ones as
+    (real host path, path inside the sandbox)."""
+    writable = []
+    wanted = [(spec.workdir, WORK, False)]
+    wanted += [(spec.mount_host(m), m.to, m.mode == "ro")
+               for m in spec.mounts]
+    for host, inside_path, ro in wanted:
+        source = safepath.open_source(host, zones)
+        try:
+            _bind(root, source, inside_path, ro)
+        finally:
+            os.close(source)
+        if not ro:
+            writable.append((safepath.resolve(host, zones), inside_path))
+    return writable
+
+
+def _protect_file(root: str, path: str, zones: list, writable: list) -> None:
+    """Make one host file read-only wherever the sandbox could write to it.
+
+    Each folder above it becomes a mount point too: the kernel refuses to
+    rename or remove those, so the workload cannot move the protected file
+    aside and leave its own in that place.
+    """
+    source = safepath.open_source(path, zones)
+    try:
+        real = safepath.resolve(path, zones)
+        for host, inside_path in writable:
+            if not safepath.inside(real, [host]):
+                continue
+            parts = os.path.relpath(real, host).split("/")
+            here = inside_path
+            for name in parts[:-1]:
+                here += "/" + name
+                folder = safepath.open_target(root, here)
+                try:
+                    _bind(root, folder, here, ro=False)
+                finally:
+                    os.close(folder)
+            _bind(root, source, here + "/" + parts[-1], ro=True)
+    finally:
+        os.close(source)
+
+
 # -- runtime hardening ------------------------------------------------------
 
 def _lo_up() -> None:
@@ -162,6 +257,54 @@ def _lo_up() -> None:
         fcntl.ioctl(s.fileno(), SIOCSIFFLAGS, struct.pack("16sH", b"lo", IFF_UP))
     finally:
         s.close()
+
+
+class _CapHeader(ctypes.Structure):
+    _fields_ = [("version", ctypes.c_uint32), ("pid", ctypes.c_int)]
+
+
+class _CapData(ctypes.Structure):
+    _fields_ = [("effective", ctypes.c_uint32),
+                ("permitted", ctypes.c_uint32),
+                ("inheritable", ctypes.c_uint32)]
+
+
+PR_CAPBSET_DROP = 24
+PR_SET_SECUREBITS = 28
+PR_CAP_AMBIENT = 47
+PR_CAP_AMBIENT_CLEAR_ALL = 4
+CAP_VERSION_3 = 0x20080522
+# NOROOT, NO_SETUID_FIXUP, KEEP_CAPS off, NO_CAP_AMBIENT_RAISE, all locked:
+# being uid 0 in the sandbox stops meaning anything
+SECUREBITS = 0b11101111
+
+
+def _capability_sets() -> dict:
+    with open("/proc/self/status") as fh:
+        return {line[:6]: int(line.split()[1], 16)
+                for line in fh if line.startswith("Cap")}
+
+
+def _drop_capabilities() -> None:
+    """Give up every capability for good, and prove it.
+
+    Setup needed them for mounts; the workload never does. Without them
+    the kernel's own permission checks stand behind the seccomp filter.
+    """
+    libc = seccomp._libc_handle()
+    seccomp.set_no_new_privs()
+    # these two need CAP_SETPCAP, which a group-mapped GPU run lacks; the
+    # check below decides, and no_new_privs keeps exec from regaining any
+    for cap in range(64):
+        libc.prctl(PR_CAPBSET_DROP, cap, 0, 0, 0)
+    libc.prctl(PR_SET_SECUREBITS, SECUREBITS, 0, 0, 0)
+    libc.prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0)
+    header = _CapHeader(CAP_VERSION_3, 0)
+    if libc.capset(ctypes.byref(header), (_CapData * 2)()) != 0:
+        _die(f"cannot drop capabilities (errno {ctypes.get_errno()})")
+    left = _capability_sets()
+    if any(left[k] for k in ("CapInh", "CapPrm", "CapEff", "CapAmb")):
+        _die(f"capabilities survived the drop: {left}")
 
 
 def _apply_limits(spec: Spec) -> None:
@@ -251,6 +394,7 @@ def main(argv) -> int:
         if os.path.exists(d):
             _makedirs(os.path.join(root, d.lstrip("/")))
             mounts.bind(os.path.realpath(d), os.path.join(root, d.lstrip("/")), ro=True)
+    _hide_private_etc(root)
 
     # 4-6. dev, proc, tmp
     _setup_dev(root)
@@ -271,46 +415,30 @@ def main(argv) -> int:
             devices = gpu.enumerate_devices(vendor, gpu_profile)
             _setup_gpu(root, devices, strategy)
 
-    # 7. workdir (rw) + extra mounts from the spec
-    _makedirs(os.path.join(root, "work"))
-    mounts.bind(spec.workdir, os.path.join(root, "work"))
-    # 7.5. trust anchors that live inside the workdir (the spec file that
-    #      authorized this run, the offline dependency cache) are re-bound
-    #      READ-ONLY over their /work paths: the rw workdir mount must not
-    #      let a workload rewrite the spec for the NEXT run or poison the
-    #      fetch cache (League review C1). The driver passes the original
-    #      spec path via SANDCASTLE_SPEC_FILE.
-    protected = []
-    spec_file_env = os.environ.get("SANDCASTLE_SPEC_FILE")
-    if spec_file_env and os.path.exists(spec_file_env):
-        protected.append(spec_file_env)
-    if os.path.isdir(spec.cache_dir):
-        protected.append(spec.cache_dir)
-    for p in protected:
-        if not path_inside(p, spec.workdir):
-            continue
-        target = os.path.join(root, WORK.lstrip("/"),
-                              os.path.relpath(p, spec.workdir))
-        _makedirs(os.path.dirname(target))
-        mounts.bind(os.path.realpath(p), target, ro=True)
-    for m in spec.mounts:
-        host = m.host if os.path.isabs(m.host) else os.path.abspath(
-            os.path.join(spec.base_dir, m.host))
-        # m.to is absolute: os.path.join would discard root — strip the
-        # slash so the bind lands INSIDE the new root, never on the host
-        # path pre-pivot (League review H3)
-        _makedirs(os.path.join(root, m.to.lstrip("/")))
-        mounts.bind(host, os.path.join(root, m.to.lstrip("/")),
-                    ro=(m.mode == "ro"))
+    # 7. workdir (rw) + extra mounts from the spec. The folders were
+    #    writable in earlier runs, so symlinks in them are never followed.
+    # 7.5. the spec file that authorized this run is read-only wherever the
+    #      sandbox could reach it, or a workload could rewrite it for the
+    #      NEXT run (League review C1). The driver passes its path.
+    # 8. offline dependency cache (read-only), kept outside the workdir
+    try:
+        zones = safepath.writable_zones(spec)
+        writable = _mount_folders(root, spec, zones)
+        spec_file = os.environ.get("SANDCASTLE_SPEC_FILE")
+        if spec_file:
+            _protect_file(root, spec_file, zones, writable)
+        if os.path.isdir(spec.cache_dir):
+            cache = safepath.open_source(spec.cache_dir, zones)
+            _bind(root, cache, CACHE_MOUNT, ro=True)
+            os.close(cache)
+    except safepath.UnsafePath as exc:
+        _die(str(exc))
 
-    # 8. offline dependency cache (read-only)
-    if os.path.isdir(spec.cache_dir):
-        _makedirs(os.path.join(root, CACHE_MOUNT.lstrip("/")))
-        mounts.bind(spec.cache_dir,
-                    os.path.join(root, CACHE_MOUNT.lstrip("/")), ro=True)
-
-    # 9. tripwire shim
+    # 9. tripwire shim, and the pipe it reports into
     _install_shim(root)
+    pipe = safepath.open_source(os.path.join(stage, REPORT_PIPE), zones)
+    _bind(root, pipe, REPORT_INSIDE, ro=True)
+    os.close(pipe)
 
     # 10. pivot into the new root; the host root becomes invisible
     mounts.mount(root, root, None, mounts.MS_BIND | mounts.MS_REC, None)
@@ -318,8 +446,10 @@ def main(argv) -> int:
     os.chdir("/")
     try:
         mounts.umount2("/old", mounts.MS_DETACH)
-    except OSError:
-        pass  # kept in place but detached; harmless
+    except OSError as exc:
+        _die(f"the host filesystem is still attached: {exc}")
+    # nothing but /work, /tmp, /dev and rw mounts stays writable
+    mounts.set_readonly("/", recursive=False)
 
     # 11. loopback up
     _lo_up()
@@ -338,13 +468,14 @@ def main(argv) -> int:
     #     USER_NOTIF instead of EPERM; the driver has already verified the
     #     host supports seccomp(2) NEW_LISTENER (fail fast, never degrade).
     if spec.network_mode == "loopback":
-        families = (seccomp.AF_PACKET, seccomp.AF_NETLINK)
+        families = seccomp.LOOPBACK_ALLOWED_FAMILIES
     else:
-        families = seccomp.DEFAULT_BLOCKED_FAMILIES
+        families = seccomp.DEFAULT_ALLOWED_FAMILIES
+    _drop_capabilities()
     if spec.attribution_native:
         try:
             notif_fd = seccomp.apply_notif(
-                seccomp.build_filter(blocked_families=families,
+                seccomp.build_filter(allowed_families=families,
                                      user_notif=True))
         except OSError as exc:
             # Kernel refuses user-notify here (or the host sandbox blocks
@@ -353,7 +484,7 @@ def main(argv) -> int:
                  "run 'sandcastle probes' (user-notif) to check this host",
                  2)
     else:
-        seccomp.apply(seccomp.build_filter(blocked_families=families))
+        seccomp.apply(seccomp.build_filter(allowed_families=families))
 
     # 15. run the workload: exec as pid 1 (default), or as a supervised
     #     child with the deny-only user-notify supervisor as pid 1.

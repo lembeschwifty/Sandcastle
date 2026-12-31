@@ -9,12 +9,40 @@ cli.main) and pip runs on a system interpreter from PATH when present.
 
 from __future__ import annotations
 
+import os
 import sys
 
 
 def frozen() -> bool:
     """True when running inside a PyInstaller-frozen executable."""
     return bool(getattr(sys, "frozen", False))
+
+
+def program_dir() -> str:
+    """The folder this running copy of the package was loaded from."""
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def code_paths() -> list:
+    """Every place this process runs code from."""
+    return list(dict.fromkeys(
+        [program_dir(), sys.prefix, sys.executable]
+        + [p or os.getcwd() for p in sys.path]))
+
+
+def child_options(env: "dict | None" = None) -> dict:
+    """``cwd`` and ``env`` for every child that runs our own Python code.
+
+    ``python -m`` and ``python -c`` import from the current folder first.
+    Started from a workdir, they would run a json.py that a sandboxed
+    program left there, on the host and before any lockdown (ADR-017). So
+    children start in our own folder and import only from it.
+    """
+    env = dict(os.environ if env is None else env)
+    env.pop("PYTHONPATH", None)
+    if not frozen():  # a bundled standard library must not reach system pip
+        env["PYTHONPATH"] = program_dir()
+    return {"cwd": program_dir(), "env": env}
 
 
 def module_argv(module: str, hidden_cmd: str) -> list:

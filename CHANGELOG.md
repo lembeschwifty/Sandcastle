@@ -4,6 +4,32 @@ All notable changes to SandCastle are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project uses
 semantic versioning.
 
+## [Unreleased] — a wider moat (ADR-017)
+
+### Security
+- A sandboxed program could make the **next** run expose any host folder, by
+  leaving a symlink at `.sandcastle/cache` or in place of an extra mount
+  folder in the workdir.
+- A `json.py` left in the workdir could run on the host when Sandcastle was
+  started from there.
+- A sandbox started by root could change kernel settings and escape.
+- The package cache and manifest could be forged, the attempt report erased,
+  and a spec in a subfolder moved aside.
+- VMs with `network: "user"` could reach services on the host's 127.0.0.1.
+- Added layers: no capabilities, a socket allowlist, no terminal input
+  injection, read-only kernel settings and sandbox root.
+
+### Changed
+- The package cache and report moved to `~/.local/state/sandcastle`. **Run
+  `fetch` again**; the old cache is ignored.
+- Sharing Sandcastle's own folder or your whole home folder is refused.
+  `init` makes a `workspace/` folder when needed.
+- VM `network: "user"` now carries only the ssh login. Use `"internet"` for
+  the old behaviour.
+- VMs are refused without KVM unless `vm.allow_emulation` is true, because
+  software emulation is not a security boundary.
+- CI runs the real sandbox tests instead of skipping them.
+
 ## [Unreleased] — beach dashboard (ADR-016)
 
 ### Added

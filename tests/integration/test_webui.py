@@ -383,6 +383,7 @@ class ConsoleVmLiveTests(unittest.TestCase):
         cls.ssh_port = _free_port()
         write_spec(cls.workdir, {"vm": {"enabled": True, "image": "disk.img",
                                         "network": "user",
+                                        "allow_emulation": True,
                                         "ssh_port": cls.ssh_port,
                                         "ssh_user": "agent"}})
         cls.state_dir = tempfile.mkdtemp(prefix="sc-webui-vm-live-")

@@ -144,7 +144,7 @@ def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -
     """Host-side (never sandboxed): pip download into the offline cache."""
     _gate(approved_by)
     validate_package_names("pip", pkgs)
-    os.makedirs(cache, exist_ok=True)
+    os.makedirs(cache, mode=0o700, exist_ok=True)
     from . import _frozen
     try:
         argv = _frozen.pip_argv() + ["download", "-d", cache]
@@ -156,7 +156,9 @@ def fetch_pip(pkgs: list, cache: str, approved_by: str, no_deps: bool = False) -
     # not change where gated artifacts come from
     argv += ["--index-url", DEFAULT_PIP_INDEX]
     argv.extend(pkgs)
-    proc = subprocess.run(argv, check=False)
+    # never from the caller's folder: pip and npm read code and settings
+    # (an .npmrc, a planted pip/ package) from where they start
+    proc = subprocess.run(argv, check=False, **_frozen.child_options())
     if proc.returncode != 0:
         raise DownloadError(f"pip download failed with exit code {proc.returncode}")
     return _record(cache, "pip", pkgs, approved_by)
@@ -167,12 +169,13 @@ def fetch_npm(pkgs: list, cache: str, approved_by: str) -> dict:
     _gate(approved_by)
     validate_package_names("npm", pkgs)
     import shutil
+    from . import _frozen
     if shutil.which("npm") is None:
         # a missing tool is an environment error, not a gate denial
         raise DownloadError("npm not found on PATH")
-    os.makedirs(cache, exist_ok=True)
+    os.makedirs(cache, mode=0o700, exist_ok=True)
     argv = ["npm", "pack", "--pack-destination", cache, *pkgs]
-    proc = subprocess.run(argv, check=False)
+    proc = subprocess.run(argv, check=False, **_frozen.child_options())
     if proc.returncode != 0:
         raise DownloadError(f"npm pack failed with exit code {proc.returncode}")
     return _record(cache, "npm", pkgs, approved_by)

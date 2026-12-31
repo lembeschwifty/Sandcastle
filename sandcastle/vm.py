@@ -15,8 +15,10 @@ Design rules, same as the rest of the project:
   one a small change.
 - Opt-in per spec: the ``vm`` section (strictly validated in spec.py).
   Specs without it are byte-identical in behavior to before.
-- Probed, never assumed: /dev/kvm is opened read-write to decide KVM vs
-  TCG (software emulation) per run; the ssh port is checked free before
+- Probed, never assumed: /dev/kvm is opened read-write per run. Without it
+  only software emulation (TCG) is left, and QEMU's security policy covers
+  guests only under hardware virtualization, so the start is refused unless
+  the spec says ``allow_emulation`` for a trusted guest (ADR-017); the ssh port is checked free before
   launch; the hypervisor must create its console socket during startup
   or the start fails closed and the child is killed.
 - State lives OUTSIDE the workdir (``~/.local/state/sandcastle/vm/...``,
@@ -28,10 +30,16 @@ Design rules, same as the rest of the project:
 - stop() only ever signals a pid whose /proc cmdline equals the recorded
   hypervisor argv (tamper guard), escalates SIGTERM -> SIGKILL, and is
   idempotent.
-- Networking: ``none`` (default) gives the guest no network at all;
-  ``user`` is QEMU user-mode NAT (the guest reaches out THROUGH the host,
-  a trust decision like a spec mount) plus an optional hostfwd that binds
-  127.0.0.1 only, forwarding host port -> guest port 22 for ssh login.
+- Networking: ``none`` (default) gives the guest no network at all.
+  ``user`` is a sealed QEMU user-mode network (restrict=on) that carries
+  only the optional hostfwd, bound to 127.0.0.1, from a host port to guest
+  port 22 for ssh login: the guest cannot open a connection to anything.
+  ``internet`` removes the seal (a trust decision like a spec mount): the
+  guest then reaches the internet, the local network AND services that
+  listen on the host's own 127.0.0.1, which QEMU answers for at 10.0.2.2.
+- Disk, kernel and initrd files inside a folder a sandbox can write to are
+  opened without following symlinks and handed to the hypervisor already
+  open, so a sandboxed program cannot swap in another host file (ADR-017).
 - No host filesystem sharing (no 9p/virtfs) in this version: files move
   via ssh/scp or the console, keeping the default exposure at zero.
 
@@ -52,10 +60,12 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
 
+from . import safepath
 from .spec import Spec, VM_HYPERVISORS
 
 STATE_VERSION = 1
@@ -114,8 +124,8 @@ def host_arch() -> str:
 def kvm_available(path: str = KVM_DEVICE) -> bool:
     """True when /dev/kvm opens read-write (hardware acceleration available).
 
-    Probed empirically, never assumed. When False, VMs run under TCG
-    software emulation: slower, with the same guest<->host isolation.
+    Probed empirically, never assumed. When False only software emulation
+    is left, which is slower and not a security boundary.
     """
     try:
         fd = os.open(path, os.O_RDWR)
@@ -345,8 +355,10 @@ def build_qemu_argv(cfg: dict, prefix: list, sdir: str, kvm: bool,
         "-serial", f"unix:{console_sock},server,nowait",
         "-pidfile", os.path.join(sdir, PID_FILE),
     ]
-    if cfg["network"] == "user":
+    if cfg["network"] in ("user", "internet"):
         netdev = "user,id=sc0"
+        if cfg["network"] == "user":
+            netdev += ",restrict=on"
         if cfg.get("ssh_port"):
             # loopback-only inbound forward: host 127.0.0.1:port -> guest :22
             netdev += f",hostfwd=tcp:127.0.0.1:{cfg['ssh_port']}-:22"
@@ -354,6 +366,29 @@ def build_qemu_argv(cfg: dict, prefix: list, sdir: str, kvm: bool,
     else:
         argv += ["-nic", "none"]
     return argv
+
+
+def _pin_files(spec: Spec, cfg: dict) -> tuple:
+    """(cfg, fds): guest files a sandbox could have swapped, held open."""
+    zones = safepath.writable_zones(spec)
+    cfg, fds = dict(cfg), []
+    try:
+        for key in ("image", "kernel", "initrd"):
+            if key not in cfg:
+                continue
+            real = safepath.resolve(cfg[key], zones)
+            if not hasattr(os, "O_PATH") or not safepath.inside(real, zones):
+                continue
+            fd = safepath.open_source(real, zones)
+            fds.append(fd)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise VmError(f"vm.{key} is not a regular file: {cfg[key]}")
+            cfg[key] = safepath.fd_path(fd)
+    except (OSError, VmError) as exc:
+        for fd in fds:
+            os.close(fd)
+        raise VmError(f"vm: {exc}") from exc
+    return cfg, tuple(fds)
 
 
 # -- lifecycle ----------------------------------------------------------------
@@ -390,13 +425,21 @@ def start(spec: Spec, spec_path: str, boot_wait: float = 15.0) -> dict:
 
     prefix = find_hypervisor(cfg["hypervisor"])
     kvm = kvm_available()
-    if (cfg["network"] == "user" and cfg.get("ssh_port")
+    if not kvm and not cfg["allow_emulation"]:
+        raise VmError(
+            "this computer offers Sandcastle no hardware virtualization "
+            "(/dev/kvm), only software emulation, which QEMU does not "
+            "consider a security boundary: a hostile guest could break out. "
+            "Use a Linux host with KVM, or, for a guest you trust, add "
+            "\"allow_emulation\": true to the spec's 'vm' section")
+    if (cfg.get("ssh_port")
             and not port_free(cfg["ssh_port"])):
         raise VmError(
             f"vm.ssh_port {cfg['ssh_port']} is already bound on 127.0.0.1; "
             f"choose another port or stop the service using it")
 
-    argv = build_qemu_argv(cfg, prefix, sdir, kvm)
+    pinned_cfg, pinned = _pin_files(spec, cfg)
+    argv = build_qemu_argv(pinned_cfg, prefix, sdir, kvm)
     console_sock = os.path.join(sdir, CONSOLE_SOCKET)
     _remove_if_exists(console_sock)
     log_path = os.path.join(sdir, LOG_FILE)
@@ -404,11 +447,14 @@ def start(spec: Spec, spec_path: str, boot_wait: float = 15.0) -> dict:
     try:
         proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                 stdout=log, stderr=subprocess.STDOUT,
-                                start_new_session=True, close_fds=True)
+                                start_new_session=True, close_fds=True,
+                                pass_fds=pinned)
     except OSError as exc:
         raise VmError(f"vm: cannot start {prefix[0]}: {exc}") from exc
     finally:
         log.close()  # the child keeps its own dup of the fd
+        for fd in pinned:
+            os.close(fd)
     _spawned.append(proc)
 
     # fail closed: the hypervisor must stay up and create its console socket
@@ -527,7 +573,7 @@ def shell_join(args: list) -> str:
 def ssh_command(state: dict, cmd: "list | None" = None) -> list:
     """The ssh argument list for the VM's loopback forward (or to run cmd)."""
     port = state.get("ssh_port")
-    if state.get("network") != "user" or not port:
+    if state.get("network") not in ("user", "internet") or not port:
         raise VmError(
             'this VM has no ssh forward (the spec needs vm.network "user" '
             'with vm.ssh_port); log in via \'sandcastle vm console\' instead')

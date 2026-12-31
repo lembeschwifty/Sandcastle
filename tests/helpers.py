@@ -58,6 +58,11 @@ SANDBOX_ONLY = unittest.skipUnless(
     linux_sandbox_available(),
     "needs a Linux host with util-linux unshare (the real sandbox driver)")
 
+# Reports and package caches live outside the workdir; keep the tests' ones
+# away from the developer's own.
+os.environ.setdefault("SANDCASTLE_STATE_DIR",
+                      tempfile.mkdtemp(prefix="sandcastle-test-state-"))
+
 SPEC_TEMPLATE = {
     "version": 1,
     "workdir": ".",
@@ -130,11 +135,6 @@ def sandbox_run(workdir, cmd, spec_overrides=None):
 
     spec_path = write_spec(workdir, spec_overrides)
     spec = Spec.load(spec_path)
-    os.makedirs(spec.report_dir, exist_ok=True)
-    report_file = os.path.join(spec.report_dir, report.REPORT_FILENAME)
-    if os.path.exists(report_file):
-        os.remove(report_file)
-
     proc = get_driver().run(spec, cmd, source_spec_path=spec_path)
     entries = report.read_entries(spec.report_dir)
     return proc, entries
@@ -142,7 +142,9 @@ def sandbox_run(workdir, cmd, spec_overrides=None):
 
 def report_entries(workdir):
     from sandcastle import report
-    return report.read_entries(os.path.join(workdir, ".sandcastle"))
+    from sandcastle.spec import Spec
+    spec = Spec.load(os.path.join(workdir, "sandcastle.json"))
+    return report.read_entries(spec.report_dir)
 
 
 def _record_digest(data: bytes) -> str:

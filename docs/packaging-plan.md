@@ -11,7 +11,7 @@ ADR-014 in `docs/architecture.md` once the owner accepts it.
 | `run` / `shell` sandbox (namespaces + seccomp) | full | **not available** — clean one-line error, exit 2 (the AppContainer/Seatbelt drivers are v2, shipped only after real hardware testing per the standing order "no untested code presented as working") |
 | `probes` | full | runs; namespace probes FAIL with explanation, `kvm`/`vm-hypervisor` WARN — never a crash |
 | `ui` web dashboard | full | full (incl. the VM card) |
-| `vm start/stop/status/console/ssh` | full (KVM or TCG) | full via QEMU-for-Windows under TCG (no KVM on Windows); console attach needs AF_UNIX — supported on Windows 10+, flagged for hardware verification |
+| `vm start/stop/status/console/ssh` | full (KVM or TCG) | trusted guests only, with `vm.allow_emulation` (no KVM on Windows; ADR-017); console attach needs AF_UNIX — supported on Windows 10+, flagged for hardware verification |
 | `fetch` / `verify-cache` / `report` | full | full |
 
 The Windows exe never pretends the sandbox works there; `get_driver()`

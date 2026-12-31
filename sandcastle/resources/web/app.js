@@ -370,8 +370,8 @@ function vmPage() {
     }
     const c = vm.config;
     state.textContent = vm.running ? "Running" : "Stopped";
-    facts.textContent = [plural(c.cpus, "processor"), size(c.memory_mb * 2 ** 20) + " memory", c.network === "user" ? "can reach the internet through this computer" : "no network",
-      vm.running && (vm.kvm ? "hardware speed" : "slow: no hardware acceleration"), vm.running && isNum(vm.uptime_s) && "up " + span(vm.uptime_s)].filter(Boolean).join(", ");
+    facts.textContent = [plural(c.cpus, "processor"), size(c.memory_mb * 2 ** 20) + " memory", { user: "sealed network, ssh login only", internet: "open network: can reach the internet and this computer" }[c.network] || "no network",
+      vm.running && (vm.kvm ? "hardware speed" : "software emulation: for trusted guests only"), vm.running && isNum(vm.uptime_s) && "up " + span(vm.uptime_s)].filter(Boolean).join(", ");
     if (ssh.textContent !== (vm.ssh_command || "")) ssh.replaceChildren(vm.ssh_command ? h("pre", {}, vm.ssh_command) : "");
     start.disabled = busy || vm.running; stop.disabled = busy || !vm.running;
     open.disabled = !vm.running && !vmStream;

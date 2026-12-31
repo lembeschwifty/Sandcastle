@@ -6,8 +6,10 @@ against REAL host nodes like /dev/null) plus real glob patterns against
 fake trees. The mknod probe and the driver's flag selection are
 exercised with mocks where the host cannot provide the real thing.
 """
+import shutil
 import os
 import types
+import tempfile
 import unittest
 import unittest.mock as mock
 
@@ -253,11 +255,15 @@ class SetupGpuTests(unittest.TestCase):
     decision logic: mknod mode, per-device bind fallback, fatal errors.
     """
 
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="sandcastle-root-")
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
     def _run(self, strategy, devices):
         import sandcastle.launch as launch
         with mock.patch("sandcastle.launch.mounts.bind") as bind, \
              mock.patch("sandcastle.launch.os.mknod") as mknod:
-            launch._setup_gpu("/fake-root", devices, strategy)
+            launch._setup_gpu(self.root, devices, strategy)
         return bind, mknod
 
     def test_mknod_strategy_creates_0666_nodes(self):
@@ -265,7 +271,7 @@ class SetupGpuTests(unittest.TestCase):
         devices = [gpu.DeviceNode("/dev/kfd", 235, 0, 44)]
         bind, mknod = self._run("mknod", devices)
         mknod.assert_called_once_with(
-            "/fake-root/dev/kfd",
+            self.root + "/dev/kfd",
             0o666 | stat_module.S_IFCHR, os.makedev(235, 0))
         bind.assert_not_called()
 
@@ -289,8 +295,8 @@ class SetupGpuTests(unittest.TestCase):
         with mock.patch("sandcastle.launch.mounts.bind") as bind, \
              mock.patch("sandcastle.launch.os.mknod",
                         side_effect=OSError(1, "not permitted")):
-            launch._setup_gpu("/fake-root", devices, "mknod")
-        bind.assert_called_once_with("/dev/kfd", "/fake-root/dev/kfd",
+            launch._setup_gpu(self.root, devices, "mknod")
+        bind.assert_called_once_with("/dev/kfd", self.root + "/dev/kfd",
                                      ro=False)
 
     def test_bind_strategy_binds_every_device_rw(self):
@@ -302,7 +308,7 @@ class SetupGpuTests(unittest.TestCase):
         self.assertEqual(bind.call_count, 3)
         for call, dev in zip(bind.call_args_list, devices):
             self.assertEqual(call.args, (dev.path,
-                                         "/fake-root" + dev.path))
+                                         self.root + dev.path))
             self.assertEqual(call.kwargs, {"ro": False})
 
     def test_bind_failure_is_fatal_never_silent(self):
@@ -313,7 +319,7 @@ class SetupGpuTests(unittest.TestCase):
              mock.patch("sandcastle.launch.os.mknod",
                         side_effect=OSError(1, "not permitted")):
             with self.assertRaises(SystemExit) as ctx:
-                launch._setup_gpu("/fake-root", devices, "mknod")
+                launch._setup_gpu(self.root, devices, "mknod")
         # _die exits 126 with the device named in the message
         self.assertEqual(ctx.exception.code, 126)
 

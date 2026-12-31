@@ -34,7 +34,7 @@ import threading
 import time
 import hmac
 
-from . import __version__, _frozen, depcache, report, vm as vm_mod
+from . import __version__, _frozen, depcache, report, safepath, vm as vm_mod
 from .drivers import DriverError, get_driver
 from .hostinfo import HostMonitor
 from .lan import DEFAULT_LAN_PORT, LanError, LanShare
@@ -84,8 +84,6 @@ class Console:
                  lan_address: "str | None" = None) -> None:
         self.spec_path = os.path.abspath(spec_path)
         self.token = secrets.token_urlsafe(24)
-        self.repo_root = os.path.dirname(os.path.dirname(
-            os.path.abspath(__file__)))
         self.runs: dict = {}
         self._runs_lock = threading.Lock()
         self._next_run_id = 1
@@ -172,11 +170,8 @@ class Console:
 
     def save_spec(self, data: dict) -> None:
         spec = Spec(data, os.path.dirname(self.spec_path))
-        tmp = self.spec_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2)
-            fh.write("\n")
-        os.replace(tmp, self.spec_path)
+        safepath.replace_file(self.spec_path,
+                              json.dumps(data, indent=2) + "\n")
         return spec
 
     # -- probes -----------------------------------------------------------
@@ -240,15 +235,12 @@ class Console:
         return rec
 
     def _exec_run(self, rec: dict) -> None:
-        env = dict(os.environ)
-        env["PYTHONPATH"] = (self.repo_root + os.pathsep
-                             + env.get("PYTHONPATH", ""))
         argv = _frozen.cli_argv("run", "--spec", self.spec_path, "--",
                                 *rec["cmd"])
         try:
             proc = subprocess.Popen(
                 argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, env=env)
+                text=True, **_frozen.child_options())
             for line in proc.stdout:
                 rec["output"].append(line)
             proc.wait()

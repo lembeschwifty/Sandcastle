@@ -59,6 +59,10 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: dist
+      # so the smoke test starts a real sandbox (its seccomp filter is x86_64)
+      - name: Let the sandbox run for real
+        if: matrix.os == 'ubuntu-latest'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Smoke-test the executable
         shell: bash  # glob dist/sandcastle* must expand on Windows too
         run: python3 tests/smoke_exe.py dist/sandcastle*
