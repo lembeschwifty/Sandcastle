@@ -77,16 +77,17 @@ class _MountAttr(ctypes.Structure):
     ]
 
 
-def set_readonly_recursive(target: str) -> None:
-    """Recursively mark the mount at target (and all children) read-only."""
+def set_readonly(target: str, recursive: bool = True) -> None:
+    """Mark the mount at target (by default all its children too) read-only."""
     attr = _MountAttr(MOUNT_ATTR_RDONLY, 0, 0, 0)
     rc = _libc_handle().syscall(ctypes.c_long(SYS_MOUNT_SETATTR),
                                 ctypes.c_int(AT_FDCWD), _p(target),
-                                ctypes.c_uint(AT_RECURSIVE), ctypes.byref(attr),
+                                ctypes.c_uint(AT_RECURSIVE if recursive else 0),
+                                ctypes.byref(attr),
                                 ctypes.sizeof(attr))
     if rc != 0:
         raise OSError(ctypes.get_errno(),
-                      f"mount_setattr(AT_RECURSIVE, RDONLY) on {target!r} failed; "
+                      f"mount_setattr(RDONLY) on {target!r} failed; "
                       f"host kernel needs Linux 5.1+ for verified read-only isolation")
 
 def _p(value):
@@ -129,7 +130,7 @@ def bind(source: str, target: str, ro: bool = False) -> None:
     """
     mount(source, target, None, MS_BIND | MS_REC, None)
     if ro:
-        set_readonly_recursive(target)
+        set_readonly(target)
 
 
 def make_rprivate(root: str = "/") -> None:

@@ -7,8 +7,12 @@ probed empirically on the build host where the outer sandbox allowed it
 kernel table instead).
 
 Filter policy (defense in depth, layer 2 of 3):
-  * socket() for AF_INET / AF_INET6 / AF_PACKET / AF_NETLINK -> EPERM
-    (the network namespace is layer 1; it already has no route out)
+  * socket() for every family except AF_UNIX -> EPERM (plus AF_INET and
+    AF_INET6 in "loopback" mode). An allowlist: AF_VSOCK reaches the
+    hypervisor and ignores network namespaces, and families added to the
+    kernel later stay closed (ADR-017)
+  * ioctl(TIOCSTI / TIOCLINUX) -> EPERM, so a workload sharing your
+    terminal cannot type commands into the shell you return to
   * namespace and mount syscalls (unshare, setns, mount, pivot_root, the
     fsopen/move_mount family) -> EPERM, so a compromised workload cannot
     re-arrange its own isolation
@@ -36,6 +40,7 @@ AUDIT_ARCH_X86_64 = 0xC000003E
 
 # canonical x86_64 syscall numbers (see module docstring for provenance)
 SYS = {
+    "ioctl": 16,
     "socket": 41,
     "clone": 56,
     "ptrace": 101,
@@ -80,12 +85,21 @@ SYS = {
     "seccomp": 317,
 }
 
+AF_UNIX = 1
 AF_INET = 2
 AF_INET6 = 10
 AF_PACKET = 17
 AF_NETLINK = 16
 
-DEFAULT_BLOCKED_FAMILIES = (AF_INET, AF_INET6, AF_PACKET, AF_NETLINK)
+AF_VSOCK = 40
+AF_XDP = 44
+
+DEFAULT_ALLOWED_FAMILIES = (AF_UNIX,)
+LOOPBACK_ALLOWED_FAMILIES = (AF_UNIX, AF_INET, AF_INET6)
+
+# include/uapi/asm-generic/ioctls.h: push input into a terminal
+TIOCSTI = 0x5412
+TIOCLINUX = 0x541C
 
 CLONE_NEWNS = 0x00010000
 CLONE_NEWCGROUP = 0x02000000
@@ -137,6 +151,7 @@ BPF_AND = 0x50
 OFF_NR = 0
 OFF_ARCH = 4
 OFF_ARG0 = 16
+OFF_ARG1 = 24
 
 
 class UnsupportedArch(RuntimeError):
@@ -216,7 +231,7 @@ def default_denied() -> tuple:
 
 
 def build_filter(
-    blocked_families: tuple = DEFAULT_BLOCKED_FAMILIES,
+    allowed_families: tuple = DEFAULT_ALLOWED_FAMILIES,
     denied: tuple = (),
     user_notif: bool = False,
 ) -> bytes:
@@ -224,7 +239,7 @@ def build_filter(
 
     ``denied`` defaults to :func:`default_denied` when empty.
 
-    With ``user_notif=True``, the blocked socket families return
+    With ``user_notif=True``, every other socket family returns
     SECCOMP_RET_USER_NOTIF instead of EPERM, so the in-sandbox supervisor
     can attribute the attempt (origin exe + argv) before denying it
     (ADR-011). The verdict is always deny (EPERM); the supervisor never
@@ -247,6 +262,7 @@ def build_filter(
     # so it must never reach the ALLOW fallthrough — kill the process.
     a.jset(X32_SYSCALL_BIT, jt_l="kill", jf=0)
     a.jeq(SYS["socket"], jt_l="sock", jf=0)
+    a.jeq(SYS["ioctl"], jt_l="ioctlchk", jf=0)
     a.jeq(SYS["clone3"], jt_l="enosys", jf=0)
     a.jeq(SYS["clone"], jt_l="clonechk", jf=0)
     for nr in denied:
@@ -256,8 +272,18 @@ def build_filter(
     # socket(family, ...) family check
     a.label("sock")
     a.ld_abs(OFF_ARG0)
-    for fam in blocked_families:
-        a.jeq(fam, jt_l="usernotif" if user_notif else "eperm", jf=0)
+    for fam in allowed_families:
+        a.jeq(fam, jt_l="allow", jf=0)
+    a.ret(SECCOMP_RET_USER_NOTIF if user_notif
+          else SECCOMP_RET_ERRNO | EPERM)
+
+    # ioctl(fd, request) terminal-injection check; the kernel reads the
+    # request as 32 bits, so the low word is the whole value
+    a.label("ioctlchk")
+    a.ld_abs(OFF_ARG1)
+    for request in (TIOCSTI, TIOCLINUX):
+        a.jeq(request, jt_l="eperm", jf=0)
+    a.label("allow")
     a.ret(SECCOMP_RET_ALLOW)
 
     # clone(flags, ...) namespace-flag check
@@ -268,11 +294,6 @@ def build_filter(
 
     a.label("eperm")
     a.ret(SECCOMP_RET_ERRNO | EPERM)
-    if user_notif:
-        # emitted only when reachable: the default program stays
-        # byte-identical to the pre-attribution build
-        a.label("usernotif")
-        a.ret(SECCOMP_RET_USER_NOTIF)
     a.label("enosys")
     a.ret(SECCOMP_RET_ERRNO | ENOSYS)
     a.label("kill")

@@ -12,7 +12,6 @@ import shutil
 import subprocess
 import sys
 
-REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 PROBES = (
     "unshare-binary",
@@ -45,9 +44,6 @@ def _run_probe(name: str):
     that is fine": a warning never fails the probes run (hosts without
     an AMD GPU stay fully supported); it only informs.
     """
-    env = dict(os.environ)
-    env["PYTHONPATH"] = REPO_ROOT + os.pathsep + env.get("PYTHONPATH", "")
-
     if name in HOST_SIDE_PROBES:
         return _host_probe(name)
 
@@ -56,8 +52,8 @@ def _run_probe(name: str):
           "--pid", "--fork", "--net", "--ipc", "--uts"]
     inner = _frozen.module_argv("probes", "__probe") + ["--probe", name]
     try:
-        proc = subprocess.run([*ns, *inner], env=env, capture_output=True,
-                               text=True, timeout=60)
+        proc = subprocess.run([*ns, *inner], capture_output=True, text=True,
+                              timeout=60, **_frozen.child_options())
     except FileNotFoundError:
         return False, "FAIL", "unshare failed to start"
     except subprocess.TimeoutExpired:
@@ -88,9 +84,8 @@ def _host_probe(name: str):
         if vm.kvm_available():
             return True, "PASS", ("KVM available (/dev/kvm read-write); "
                                   "VMs use hardware acceleration")
-        return True, "WARN", ("no /dev/kvm access; VMs fall back to TCG "
-                              "software emulation (slower, same isolation); "
-                              "vm specs keep working")
+        return True, "WARN", ("no /dev/kvm access; VMs are refused unless "
+                              "vm.allow_emulation is set (trusted guests only)")
 
     if name == "vm-hypervisor":
         from . import vm

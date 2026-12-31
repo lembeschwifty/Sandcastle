@@ -12,12 +12,13 @@ X86_64_ONLY = unittest.skipUnless(
 
 
 def run_bpf(prog: bytes, nr: int, arch: int = seccomp.AUDIT_ARCH_X86_64,
-            arg0: int = 0) -> int:
+            arg0: int = 0, arg1: int = 0) -> int:
     """Execute an assembled classic-BPF filter over a synthetic
     seccomp_data and return the RET k-value. Supports exactly the
     instruction kinds build_filter emits (LD|W|ABS, JEQ, JSET, RET)."""
     data = (nr.to_bytes(4, "little") + arch.to_bytes(4, "little")
-            + b"\x00" * 8 + arg0.to_bytes(8, "little"))
+            + b"\x00" * 8 + arg0.to_bytes(8, "little")
+            + arg1.to_bytes(8, "little"))
     A = 0
     pc = 0
     while pc * 8 < len(prog):
@@ -84,8 +85,11 @@ class SeccompBuilderTests(unittest.TestCase):
 
     def test_loopback_mode_keeps_inet_unblocked_by_seccomp(self):
         prog = seccomp.build_filter(
-            blocked_families=(seccomp.AF_PACKET, seccomp.AF_NETLINK))
-        # only the two raw families are family-blocked in loopback mode;
+            allowed_families=seccomp.LOOPBACK_ALLOWED_FAMILIES)
+        for fam in (seccomp.AF_INET, seccomp.AF_INET6):
+            self.assertEqual(run_bpf(prog, seccomp.SYS["socket"], arg0=fam),
+                             seccomp.SECCOMP_RET_ALLOW)
+        # everything beyond unix and inet stays blocked in loopback mode;
         # kernel-level AF_INET policy is the netns itself (no route out)
         codes = ret_codes(prog)
         self.assertIn(seccomp.SECCOMP_RET_ERRNO | seccomp.EPERM, codes)
@@ -171,13 +175,24 @@ class SeccompBuilderTests(unittest.TestCase):
 
     def test_interpreter_socket_family_policy(self):
         prog = seccomp.build_filter()
-        for fam in seccomp.DEFAULT_BLOCKED_FAMILIES:
+        # an allowlist: vsock, xdp and families that don't exist yet included
+        for fam in [f for f in range(64) if f != seccomp.AF_UNIX]:
             self.assertEqual(run_bpf(prog, seccomp.SYS["socket"], arg0=fam),
                              seccomp.SECCOMP_RET_ERRNO | seccomp.EPERM,
                              f"family={fam}")
         self.assertEqual(run_bpf(prog, seccomp.SYS["socket"], arg0=1),
                          seccomp.SECCOMP_RET_ALLOW)  # AF_UNIX
         self.assertEqual(run_bpf(prog, 0), seccomp.SECCOMP_RET_ALLOW)  # read
+
+    def test_interpreter_terminal_injection_is_denied(self):
+        prog = seccomp.build_filter()
+        ioctl = seccomp.SYS["ioctl"]
+        for request in (seccomp.TIOCSTI, seccomp.TIOCLINUX,
+                        seccomp.TIOCSTI | 1 << 32):  # high word is ignored
+            self.assertEqual(run_bpf(prog, ioctl, arg1=request),
+                             seccomp.SECCOMP_RET_ERRNO | seccomp.EPERM)
+        self.assertEqual(run_bpf(prog, ioctl, arg1=0x5401),  # TCGETS
+                         seccomp.SECCOMP_RET_ALLOW)
 
 
 if __name__ == "__main__":

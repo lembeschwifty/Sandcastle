@@ -56,7 +56,8 @@ drivers are Linux-only for now (see
 
 ```bash
 python3 -m sandcastle.cli probes      # check your host can run sandboxes
-python3 -m sandcastle.cli init        # create a starter sandcastle.json
+python3 -m sandcastle.cli init        # create sandcastle.json and workspace/
+# put build_script.py in workspace/, the only folder the sandbox gets
 python3 -m sandcastle.cli run -- python3 build_script.py
 python3 -m sandcastle.cli report      # see what tried to reach the network
 ```
@@ -83,7 +84,7 @@ jobs as the CLI, in a mobile-friendly UI — see
    itself (namespaces, mounts, privileges).
 3. **A tripwire records who tried.** A shim inside the sandbox catches
    the attempt in Python and logs the origin file, the target, and the
-   kind of attempt to `network-attempts.jsonl` in the workdir, which
+   kind of attempt to `network-attempts.jsonl`, kept outside the workdir, which
    `report` turns into a readable summary.
 
 <p align="center">
@@ -177,7 +178,7 @@ It is a tool for your own machine, not a service to expose to others.
 | **Overview** | Live processor, memory, graphics and disk load, this computer's machines (the opt-in VM included), recent runs, and how many network attempts the last run made. |
 | **Run** | Type a command (or pick an example) and press **Run in sandbox**. Output streams in; the result says whether it finished, failed, or was stopped for a network attempt. Same code path as the CLI. |
 | **Virtual machine** | The opt-in VM (ADR-013): **Start** / **Stop**, its size and state, the ready-to-copy ssh command, and a live serial console. **Open console** attaches; the input box types into the guest; **Send Ctrl-C** interrupts. |
-| **Blocked attempts** | The `report` output: where attempts came from, their kind, what they tried to reach, and what to do instead. The raw record is `network-attempts.jsonl` in the workdir. |
+| **Blocked attempts** | The `report` output: where attempts came from, their kind, what they tried to reach, and what to do instead. The raw record is `network-attempts.jsonl` under `~/.local/state/sandcastle/reports/`. |
 | **Packages** | The dependency gate: pick pip or npm, list packages, enter your name, and press **Approve and download**. **Check files** re-hashes the cache against its manifest. |
 | **Rules** | A form for `sandcastle.json`: folders, network, graphics, limits. Validated before saving; keys the form doesn't show, such as `vm`, are kept. |
 | **Sandbox checks** | The probe results for this computer, with **Check again**. |
@@ -216,7 +217,7 @@ with the executable.
 | Key | Meaning |
 |---|---|
 | `version` | Spec format version; must be `1` (written by `init`). Required. |
-| `workdir` | Host directory the sandbox runs in; mounted writable at `/work`. The spec file itself and the offline cache are re-bound read-only inside the sandbox, so a workload cannot rewrite the spec or poison the cache through `/work`. |
+| `workdir` | Host directory the sandbox runs in; mounted writable at `/work`. The spec file itself is read-only inside the sandbox, and packages and reports are kept outside it. Sandcastle's own folder and your whole home folder are refused. |
 | `network.mode` | `off` (default: no network at all) or `loopback` (AF_INET allowed to 127.x only — local services become reachable from inside). |
 | `network.strict` | `true` fails the run (exit 78) on any network attempt. |
 | `filesystem.mounts` | Extra host paths to bind in, each read-only or read-write. `..` escapes and reserved targets are rejected. |
@@ -245,11 +246,13 @@ Unknown keys are rejected on purpose, so typos fail loudly.
 
 - `image` (required when enabled) — bootable disk image; `kernel`,
   `initrd`, `append` optionally boot a kernel directly.
-- `network` — `none` (default: the guest has no network) or `user`
-  (QEMU user-mode NAT through the host — a trust decision; `ssh_port`
-  then forwards `127.0.0.1:<port>` on the host to guest port 22).
-- KVM is probed per run; without it the VM runs under TCG software
-  emulation (slower, same guest↔host isolation).
+- `network` — `none` (default: the guest has no network), `user` (sealed: only
+  the ssh login) or `internet` (reaches the internet, your local network
+  and services on this computer, a trust decision). With the last two,
+  `ssh_port` forwards `127.0.0.1:<port>` on the host to guest port 22.
+- KVM is probed per run; without it (Windows included) the VM is refused,
+  because software emulation is slow and not a security boundary. For a
+  guest you trust, `"allow_emulation": true` permits it.
 - VM state lives under `~/.local/state/sandcastle/vm/`, outside the
   workdir, so a sandboxed workload can never reach it. No host
   filesystem is shared with the guest — files move via ssh/scp or the
@@ -332,7 +335,7 @@ python3 -m sandcastle.cli ui --token-file ~/.sandcastle-token
 - **`user-notif` WARN.** The kernel/outer sandbox blocks
   `seccomp(USER_NOTIF)`; specs with `"attribution": {"native": true}`
   fail fast with an actionable error. Default runs are unaffected.
-- **`kvm` / `vm-hypervisor` WARN.** No `/dev/kvm` (VM runs under TCG,
+- **`kvm` / `vm-hypervisor` WARN.** No `/dev/kvm` (VMs need `allow_emulation`,
   slower) or no hypervisor binary on PATH (`vm start` fails fast with a
   clear message). Neither affects sandbox runs.
 - **`gpu-amd` / `gpu-nvidia` WARN.** No GPU of that vendor present; a

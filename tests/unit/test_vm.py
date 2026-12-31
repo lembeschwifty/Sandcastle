@@ -124,7 +124,8 @@ class VmTestCase(unittest.TestCase):
         self.addCleanup(self._kvm.stop)
 
     def write_vm_spec(self, **vm_overrides):
-        section = {"enabled": True, "image": "disk.img"}
+        section = {"enabled": True, "image": "disk.img",
+                   "allow_emulation": True}
         section.update(vm_overrides)
         with open(self.spec_path, "r", encoding="utf-8") as fh:
             raw = json.load(fh)
@@ -132,6 +133,16 @@ class VmTestCase(unittest.TestCase):
         with open(self.spec_path, "w", encoding="utf-8") as fh:
             json.dump(raw, fh, indent=2)
         return Spec.load(self.spec_path)
+
+
+class EmulationGateTests(VmTestCase):
+    def test_start_without_kvm_is_refused_by_default(self):
+        spec = self.write_vm_spec(allow_emulation=False)
+        with mock.patch("sandcastle.vm.subprocess.Popen") as popen, \
+             self.assertRaises(vm.VmError) as ctx:
+            vm.start(spec, self.spec_path)
+        popen.assert_not_called()
+        self.assertIn("allow_emulation", str(ctx.exception))
 
 
 class KvmAvailableTests(unittest.TestCase):
@@ -209,7 +220,8 @@ class BuildQemuArgvTests(unittest.TestCase):
                          os.path.join("/state", "hypervisor.pid"))
         # loopback-only inbound forward, guest port 22
         netdev = argv[argv.index("-netdev") + 1]
-        self.assertEqual(netdev, "user,id=sc0,hostfwd=tcp:127.0.0.1:2222-:22")
+        self.assertEqual(netdev, "user,id=sc0,restrict=on,"
+                                 "hostfwd=tcp:127.0.0.1:2222-:22")
         self.assertEqual(argv[argv.index("-device") + 1],
                          "virtio-net-pci,netdev=sc0")
 

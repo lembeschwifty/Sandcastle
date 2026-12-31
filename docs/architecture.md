@@ -320,7 +320,7 @@ family `sandcastle vm start|stop|status|console|ssh`. Semantics:
   appear and fails closed (child killed, exit 2, log tail shown) if the
   hypervisor exits or never creates it. KVM vs TCG is probed per run by
   opening /dev/kvm read-write — never assumed; without KVM the VM runs
-  under TCG (slow, same guest<->host isolation).
+  under TCG (superseded by ADR-017: refused unless allowed).
 - `vm console` attaches stdio to the serial console unix socket (raw tty,
   Ctrl-] detaches) — the user's login path (guest image needs a getty on
   ttyS0 / console=ttyS0). `vm ssh` prints or runs the ssh command through
@@ -335,7 +335,7 @@ family `sandcastle vm start|stop|status|console|ssh`. Semantics:
   from inside a sandbox by default. `stop` only signals a pid whose
   /proc cmdline equals the recorded argv (tamper guard), so a rewritten
   state file cannot turn `vm stop` into signaling an arbitrary process.
-- Networking: `none` (default) = no NIC; `user` = guest egress through
+- Networking (superseded by ADR-017): `none` (default) = no NIC; `user` = guest egress through
   the host (a trust decision, like a spec mount — documented) plus the
   loopback-only ssh hostfwd. No host filesystem sharing (no 9p/virtfs)
   in this version; files move via ssh/scp or the console.
@@ -482,6 +482,61 @@ certificate that phones would trust, so someone on the same network could
 read the figures or replay a viewer cookie. That exposes the view, never
 control. Remote control, if ever wanted, needs its own decision and an
 encrypted transport first.
+
+## ADR-017: Nothing the sandbox can write to decides what the host does next
+
+**Context.** The workdir outlives a run, so whatever a workload leaves in it
+is input to the next one. Reproduced on the previous code: `.sandcastle/cache`
+left as a symlink made the next run mount any host folder; so did an extra
+mount folder inside the workdir swapped for a symlink; a `json.py` left in the
+workdir ran on the host, before any lockdown, when Sandcastle was started from
+there; and a sandbox started by root could rewrite `core_pattern`, which makes
+the kernel run a program outside the sandbox.
+
+**Decision.**
+
+1. **Trusted state leaves the workdir.** The package cache, its manifest and
+   the attempt report live in `~/.local/state/sandcastle`
+   (`SANDCASTLE_STATE_DIR`). An old `.sandcastle/cache` is ignored, not
+   migrated: it could be forged.
+2. **Planted symlinks are never followed** (`safepath.py`). Host paths are
+   resolved with symlinks refused inside any folder the sandbox can write to,
+   then re-walked with `O_NOFOLLOW` and mounted by descriptor, so a swap
+   between check and use fails. VM disk, kernel and initrd files get the same
+   treatment. Symlinks elsewhere are the owner's own and still work.
+3. **The host never imports from the workdir.** Child processes start in
+   Sandcastle's own folder with only it on `PYTHONPATH`. A run is refused if
+   the sandbox could write to a folder Sandcastle runs code from or keeps
+   state in, which includes sharing the whole home folder.
+4. **The spec cannot be moved aside.** Every folder above it becomes a mount
+   point, which the kernel refuses to rename.
+5. **Reports go through a one-way pipe.** A workload can add lines but not
+   read, edit or erase them; strict mode counts what the host received.
+6. **Privileges.** All capabilities are dropped and locked before the
+   workload starts. `socket()` is an allowlist (unix; inet in loopback mode),
+   which closes AF_VSOCK and AF_XDP. Terminal input injection (TIOCSTI) is
+   denied. `/proc/sys` and similar, and the sandbox root, are read-only. Root's
+   password and key files under `/etc` are covered. A host root that cannot be
+   detached now stops the run.
+7. **VM network `user` is sealed** (`restrict=on`): only the ssh login gets
+   through. The old behaviour, which also reached services on the host's own
+   127.0.0.1, is the explicit `internet`.
+8. **No VM on software emulation by default.** QEMU's
+   [security policy](https://github.com/qemu/qemu/blob/master/docs/system/security.rst)
+   covers guests only under hardware virtualization, so ADR-013's claim of the
+   same isolation under TCG was wrong. `vm.allow_emulation` permits it for a
+   guest you trust.
+
+**Consequences.** Packages must be fetched again. `init` creates a separate
+`workspace/` when the current folder is one Python imports from. Windows has
+no KVM, so VMs there need `allow_emulation`. Still open: running
+`python -m sandcastle.cli` from inside a workdir imports from that folder
+before our code can object, so start it elsewhere (the executable is not
+affected); strict mode sees only attempts that were reported, and a program
+that bypasses the Python shim is blocked but not counted; native attribution
+(ADR-011) still does not work; the kernel is still shared.
+
+**Status:** proposed, in the pull request that adds it.
 
 ## Known limitations (honest, by standing order)
 

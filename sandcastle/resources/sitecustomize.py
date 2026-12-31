@@ -65,12 +65,17 @@ def _report(kind: str, detail: str) -> None:
             "ts": round(time.time(), 3),
             "pid": os.getpid(),
             "kind": kind,
-            "detail": detail,
+            "detail": detail[:300],
             "origin": _origin(),
-            "argv": [str(a) for a in sys.argv[:8]],
+            "argv": [str(a)[:200] for a in sys.argv[:8]],
         }
-        with open(_REPORT, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(entry) + "\n")
+        # A one-way pipe to the host: what was reported cannot be read
+        # back, edited or erased from in here. One write keeps lines whole.
+        fd = os.open(_REPORT, os.O_WRONLY | os.O_APPEND)
+        try:
+            os.write(fd, json.dumps(entry).encode("utf-8") + b"\n")
+        finally:
+            os.close(fd)
     except OSError:
         pass  # reporting must never mask the block itself
 

@@ -5,9 +5,11 @@ rejected so mistakes fail fast instead of silently changing behavior.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import posixpath
+import re
 
 SPEC_FILENAME = "sandcastle.json"
 
@@ -26,6 +28,22 @@ def path_inside(path: str, directory: str) -> bool:
     except ValueError:  # different drives (Windows) — never "inside"
         return False
 
+
+
+def state_root() -> str:
+    """Host folder for everything Sandcastle must be able to trust later.
+
+    The dependency cache and the attempt reports live here, never in the
+    workdir: the sandbox can write to the workdir (ADR-017).
+    """
+    override = os.environ.get("SANDCASTLE_STATE_DIR")
+    if override:
+        return os.path.abspath(override)
+    base = os.environ.get("XDG_STATE_HOME") or os.path.join(
+        os.path.expanduser("~"), ".local", "state")
+    return os.path.join(base, "sandcastle")
+
+
 DEFAULT_ENV_PASS = ("LANG", "LC_ALL", "TERM", "TZ")
 
 NETWORK_MODES = ("off", "loopback")
@@ -41,10 +59,13 @@ GPU_PROFILES = ("compute", "full")
 # spec. Hypervisor and network-mode names live here (not in vm.py) so
 # spec validation never imports runtime modules.
 VM_HYPERVISORS = ("auto", "qemu")
-VM_NETWORK_MODES = ("none", "user")
+# "user" is a sealed network that only carries the ssh login; "internet" also
+# lets the guest reach out through the host (ADR-017).
+VM_NETWORK_MODES = ("none", "user", "internet")
 VM_KEYS = (
     "enabled", "hypervisor", "image", "kernel", "initrd", "append",
     "cpus", "memory_mb", "network", "ssh_port", "ssh_user",
+    "allow_emulation",
 )
 VM_CPU_RANGE = (1, 64)
 VM_MEMORY_MB_RANGE = (128, 262144)  # 128 MiB .. 256 GiB
@@ -171,6 +192,7 @@ class Spec:
             "cpus": vm.get("cpus", 2),
             "memory_mb": vm.get("memory_mb", 2048),
             "network": vm.get("network", "none"),
+            "allow_emulation": vm.get("allow_emulation", False),
         }
         for key in ("kernel", "initrd"):
             if key in vm:
@@ -189,13 +211,30 @@ class Spec:
         """
         return bool(self.raw.get("attribution", {}).get("native", False))
 
+    def mount_host(self, mount: Mount) -> str:
+        """Absolute host path of an extra mount."""
+        return os.path.abspath(os.path.join(self.base_dir, mount.host))
+
+    def _state_dir(self, kind: str) -> str:
+        # one per real workdir, so every spelling of the path shares it
+        real = os.path.realpath(self.workdir)
+        name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(real))[:40]
+        key = hashlib.sha256(os.fsencode(real)).hexdigest()[:16]
+        return os.path.join(state_root(), kind, f"{name}-{key}")
+
     @property
     def cache_dir(self) -> str:
-        return os.path.join(self.workdir, ".sandcastle", "cache")
+        return self._state_dir("cache")
 
     @property
     def report_dir(self) -> str:
-        return os.path.join(self.workdir, ".sandcastle")
+        return self._state_dir("reports")
+
+    @property
+    def legacy_cache_dir(self) -> str:
+        """Where the cache lived before ADR-017. Never read: a sandboxed
+        program could have written it."""
+        return os.path.join(self.workdir, ".sandcastle", "cache")
 
     # -- validation ---------------------------------------------------------
 
@@ -409,8 +448,11 @@ class Spec:
         if network not in VM_NETWORK_MODES:
             raise SpecError(f"vm.network must be one of {VM_NETWORK_MODES}")
 
+        if not isinstance(vm.get("allow_emulation", False), bool):
+            raise SpecError("vm.allow_emulation must be a boolean")
+
         if "ssh_port" in vm:
-            if network != "user":
+            if network == "none":
                 raise SpecError(
                     'vm.ssh_port requires vm.network "user" (the loopback '
                     "port forward only exists in user-mode networking)")

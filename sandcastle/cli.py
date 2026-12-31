@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import sys
 
-from . import __version__, depcache, report
+from . import __version__, _frozen, depcache, report, safepath
 from .drivers import DriverError, get_driver
 from .gpu import GpuError
 from .spec import SPEC_FILENAME, Spec, SpecError
@@ -35,14 +35,22 @@ def starter_spec() -> dict:
 
 def _cmd_init(args) -> int:
     path = os.path.abspath(args.spec)
-    if os.path.exists(path) and not args.force:
+    if os.path.lexists(path) and not args.force:
         print(f"{path} already exists (use --force to overwrite)")
         return 1
     spec = starter_spec()
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(spec, fh, indent=2)
-        fh.write("\n")
+    folder = os.path.dirname(path)
+    if any(safepath.inside(os.path.realpath(p), [os.path.realpath(folder)])
+           for p in _frozen.code_paths()):
+        # Sandcastle runs code from this folder, so the sandbox must not get it
+        # (drivers.check_moat): give it a folder of its own instead
+        spec["workdir"] = "workspace"
+        os.makedirs(os.path.join(folder, "workspace"), exist_ok=True)
+    safepath.replace_file(path, json.dumps(spec, indent=2) + "\n")
     print(f"created {path}")
+    if spec["workdir"] != ".":
+        print(f"The sandbox gets the folder {spec['workdir']}/ next to it; "
+              f"put the files it needs there.")
     print("Edit workdir/mounts/limits, then run: "
           f"sandcastle run --spec {os.path.basename(path)} -- <command>")
     return 0
@@ -60,17 +68,18 @@ def _load_spec(args) -> Spec:
     return _load_spec_with_path(args)[0]
 
 
-def _prepare_workdir(spec: Spec) -> None:
-    os.makedirs(spec.report_dir, exist_ok=True)
-    # fresh report per run
-    path = os.path.join(spec.report_dir, report.REPORT_FILENAME)
-    if os.path.exists(path):
-        os.remove(path)
+def _note_old_cache(spec: Spec) -> None:
+    if os.path.lexists(spec.legacy_cache_dir) and not os.path.isdir(
+            spec.cache_dir):
+        sys.stderr.write(
+            f"sandcastle: ignoring {spec.legacy_cache_dir}: sandboxed "
+            f"programs can write there. Approved packages now live outside "
+            f"the workdir; run 'sandcastle fetch' again to get them.\n")
 
 
 def _cmd_run(args) -> int:
     spec, spec_path = _load_spec_with_path(args)
-    _prepare_workdir(spec)
+    _note_old_cache(spec)
     driver = get_driver()
     cmd = list(args.command)
     if cmd and cmd[0] == "--":  # argparse REMAINDER keeps the separator
@@ -82,14 +91,14 @@ def _cmd_run(args) -> int:
     summary = report.aggregate(entries)
     if summary["count"]:
         sys.stderr.write(report.render(summary) + "\n")
-    if spec.network_strict and summary["count"]:
+    if spec.network_strict and proc.network_attempts:
         return 78  # EX_CONFIG: strict mode treats any attempt as failure
     return proc.returncode
 
 
 def _cmd_shell(args) -> int:
     spec, spec_path = _load_spec_with_path(args)
-    _prepare_workdir(spec)
+    _note_old_cache(spec)
     driver = get_driver()
     shell = spec.env_set.get("SHELL") or os.environ.get("SHELL") or "/bin/bash"
     if not os.path.exists(shell):
@@ -160,9 +169,13 @@ def _cmd_vm(args) -> int:
     if action == "start":
         state = vm_mod.start(spec, path)
         accel = ("KVM hardware acceleration" if state["kvm"]
-                 else "TCG software emulation (no /dev/kvm on this host)")
+                 else "software emulation, trusted guests only: "
+                      "NOT a security boundary")
         print(f"VM started: pid {state['pid']} ({state['binary']}; {accel})")
         print(f"  image:   {state['image']}")
+        if state["network"] == "internet":
+            print("  network: OPEN. The guest can reach the internet, your "
+                  "local network, and services on this computer")
         if state.get("ssh_port"):
             print(f"  ssh:     {vm_mod.shell_join(vm_mod.ssh_command(state))}")
         print("  console: sandcastle vm console   (Ctrl-] detaches when interactive)")
@@ -439,7 +452,7 @@ def main(argv=None) -> int:
     except SpecError as exc:
         print(f"sandcastle: {exc}", file=sys.stderr)
         return 2
-    except (DriverError, GpuError, VmError) as exc:
+    except (DriverError, GpuError, VmError, safepath.UnsafePath) as exc:
         # environment cannot satisfy the request (GPU missing, driver or
         # hypervisor unavailable, bad vm state): a clean one-line error,
         # never a traceback

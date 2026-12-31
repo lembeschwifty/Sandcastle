@@ -110,6 +110,7 @@ class LiveVmTests(unittest.TestCase):
         from tests.helpers import write_spec
         write_spec(workdir, {"vm": {"enabled": True, "image": image,
                                      "cpus": 1, "memory_mb": 512,
+                                     "allow_emulation": True,
                                      "network": "none"}})
         state = tempfile.mkdtemp(prefix="sc-vm-live-state-")
         env = {"SANDCASTLE_VM_STATE_DIR": state}
