@@ -138,10 +138,10 @@ class VmTestCase(unittest.TestCase):
 class EmulationGateTests(VmTestCase):
     def test_start_without_kvm_is_refused_by_default(self):
         spec = self.write_vm_spec(allow_emulation=False)
-        with mock.patch("sandcastle.vm.subprocess.Popen") as popen, \
-             self.assertRaises(vm.VmError) as ctx:
+        before = len(vm._spawned)
+        with self.assertRaises(vm.VmError) as ctx:
             vm.start(spec, self.spec_path)
-        popen.assert_not_called()
+        self.assertEqual(len(vm._spawned), before)  # nothing was launched
         self.assertIn("allow_emulation", str(ctx.exception))
 
 
