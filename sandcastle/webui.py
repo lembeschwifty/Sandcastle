@@ -6,15 +6,12 @@ zero-dependency identity, so the console is hand-rolled — Python stdlib
 http.server plus vanilla HTML/CSS/JS served from resources/web/.
 
 Security posture (built in from the start, URL-audited):
-- binds 127.0.0.1 ONLY; a --bind flag does not exist on purpose
-- the page and every API call must carry the per-launch session token
-  (created with secrets at startup, compared constant-time); first page
-  load passes it in the ?token= query, API calls send it in
-  X-Sandcastle-Token. The asset subresources (app.js, style.css) are
-  exempt from the token — they are public repo code and browsers cannot
-  attach the query token to subresource requests — but they are still
-  Host-header checked like everything else; index.html (the page) stays
-  token-gated.
+- the console binds 127.0.0.1 ONLY; a --bind flag does not exist on
+  purpose. Other devices get a separate, view-only server (lan.py)
+- every request must carry the per-launch session token (created with
+  secrets at startup, compared constant-time); first page load passes it
+  in the ?token= query, API calls send it in X-Sandcastle-Token. The
+  static script, style and icon files hold no secrets and need no token
 - the Host header must be 127.0.0.1[:port] or localhost[:port]
   (DNS-rebinding / drive-by protection)
 - requests bodies are size-capped and JSON only
@@ -37,7 +34,10 @@ import threading
 import time
 import hmac
 
-from . import __version__, depcache, report, vm as vm_mod
+from . import __version__, _frozen, depcache, report, vm as vm_mod
+from .drivers import DriverError, get_driver
+from .hostinfo import HostMonitor
+from .lan import DEFAULT_LAN_PORT, LanError, LanShare, quiet_disconnect
 from .spec import Spec, SpecError
 from .vm import VmError
 
@@ -46,17 +46,42 @@ WEB_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
 ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 STATIC_FILES = {"index.html": "text/html; charset=utf-8",
                 "app.js": "text/javascript; charset=utf-8",
+                "qr.js": "text/javascript; charset=utf-8",
+                "icon.svg": "image/svg+xml",
                 "style.css": "text/css; charset=utf-8"}
+SECURITY_HEADERS = (
+    ("Cache-Control", "no-store"),
+    ("X-Content-Type-Options", "nosniff"),
+    ("Referrer-Policy", "no-referrer"),
+    ("X-Frame-Options", "DENY"),
+    ("Content-Security-Policy",
+     "default-src 'none'; script-src 'self'; style-src 'self'; "
+     "img-src 'self'; connect-src 'self'; base-uri 'none'; "
+     "form-action 'none'; frame-ancestors 'none'"),
+)
 MAX_BODY_BYTES = 1 << 20  # 1 MiB; a spec or package list is far smaller
 MAX_CMD_ARGS = 64
 
 DEFAULT_PORT = 8642
 
 
+def read_static(name: str):
+    """(content type, bytes) for a known file, else None."""
+    if name not in STATIC_FILES:
+        return None
+    try:
+        with open(os.path.join(WEB_ROOT, name), "rb") as fh:
+            return STATIC_FILES[name], fh.read()
+    except OSError:
+        return None
+
+
 class Console:
     """Application state for one dashboard launch."""
 
-    def __init__(self, spec_path: str) -> None:
+    def __init__(self, spec_path: str, monitor=None,
+                 lan_port: int = DEFAULT_LAN_PORT,
+                 lan_address: "str | None" = None) -> None:
         self.spec_path = os.path.abspath(spec_path)
         self.token = secrets.token_urlsafe(24)
         self.repo_root = os.path.dirname(os.path.dirname(
@@ -65,10 +90,80 @@ class Console:
         self._runs_lock = threading.Lock()
         self._next_run_id = 1
         self._probes_lock = threading.Lock()
-        self._probes = {"status": "running", "probes": [], "ok": None}
         self._vm_console = None  # shared VmConsoleSession, see vm_*()
         self._vm_console_lock = threading.Lock()
-        threading.Thread(target=self._probe_host, daemon=True).start()
+        self.monitor = monitor or HostMonitor()
+        self.lan = LanShare(self.viewer_payload, lan_port, lan_address)
+        self.sandbox = self._sandbox_support()
+        self._probes = {"status": "unsupported", "probes": [], "ok": False}
+        if self.sandbox["ok"]:
+            self.rerun_probes()
+
+    @staticmethod
+    def _sandbox_support() -> dict:
+        """Can this host run sandboxes at all? (No Windows driver yet.)"""
+        try:
+            ok, why = get_driver().available()
+        except DriverError as exc:
+            ok, why = False, str(exc)
+        return {"ok": ok, "reason": None if ok else why}
+
+    # -- live figures ------------------------------------------------------
+
+    def _blocked_count(self) -> "int | None":
+        try:
+            return len(report.read_entries(self.spec().report_dir))
+        except (SpecError, OSError):
+            return None
+
+    def live(self) -> dict:
+        """Everything the owner's overview needs, polled every 2 s."""
+        try:
+            vm = self.vm_info()
+        except (SpecError, OSError) as exc:
+            vm = {"enabled": False, "running": False, "note": str(exc)}
+        snap = self.monitor.snapshot()
+        snap["machines"] = self._vm_machine(vm) + snap["machines"]
+        return dict(snap, role="owner", vm=vm,
+                    version=__version__, sandbox=self.sandbox,
+                    runs=self.recent_runs(),
+                    blocked=self._blocked_count(), lan=self.lan.state())
+
+    @staticmethod
+    def _vm_machine(vm: dict) -> list:
+        """The spec's own VM, in the shape the overview draws."""
+        if not vm["enabled"]:
+            return []
+        return [{"id": "sandcastle-vm", "name": "Sandcastle VM",
+                 "kind": "QEMU", "running": vm["running"],
+                 "state": "Running" if vm["running"] else "Stopped",
+                 "vcpus": vm["config"]["cpus"],
+                 "memory_mb": vm["config"]["memory_mb"],
+                 "cpu_percent": None, "uptime_s": vm.get("uptime_s")}]
+
+    def viewer_payload(self) -> dict:
+        """What a paired device may see. An allowlist, built by hand: a new
+        field in live() must not reach the network by accident."""
+        snap = self.monitor.snapshot()
+        try:
+            snap["machines"] = (self._vm_machine(self.vm_info())
+                                + snap["machines"])
+        except (SpecError, OSError):
+            pass
+        return {
+            "role": "viewer", "version": __version__,
+            "host": snap["host"], "history": snap["history"],
+            "machines": [{k: m[k] for k in (
+                "id", "name", "kind", "running", "state", "vcpus",
+                "memory_mb", "cpu_percent", "uptime_s")}
+                for m in snap["machines"]],
+            "machines_ready": snap["machines_ready"],
+            "machine_notes": [],
+            "runs": [{"id": r["id"], "status": r["status"],
+                      "returncode": r["returncode"],
+                      "started": r["started"]} for r in self.recent_runs()],
+            "blocked": self._blocked_count(),
+        }
 
     # -- spec -----------------------------------------------------------
 
@@ -92,28 +187,26 @@ class Console:
             self._probes = {"status": "done", "ok": ok, "probes": probes}
 
     def _run_probes(self):
-        import io
-        import contextlib
+        # Called one by one: capturing run_all()'s output would redirect
+        # stdout for the whole process and swallow the startup link.
         from . import probes
-        buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
-            rc = probes.run_all()
-        probes = []
-        for line in buf.getvalue().splitlines():
-            m = re.match(r"^(PASS|FAIL|WARN)\s+(\S+)\s+(.*)$", line)
-            if m:
-                status, name, detail = m.groups()
-                if "degraded" in detail.lower():
-                    status = "DEGRADED"
-                probes.append({"name": name, "detail": detail,
-                               "status": status})
-        return rc == 0, probes
+        results, all_ok = [], True
+        for name in probes.PROBES:
+            ok, status, detail = probes._run_probe(name)
+            if status == "PASS" and "degraded" in detail.lower():
+                status = "DEGRADED"
+            results.append({"name": name, "detail": detail,
+                            "status": status})
+            all_ok = all_ok and ok
+        return all_ok, results
 
     def probes_snapshot(self) -> dict:
         with self._probes_lock:
             return dict(self._probes)
 
     def rerun_probes(self) -> None:
+        if not self.sandbox["ok"]:
+            return
         with self._probes_lock:
             self._probes = {"status": "running", "probes": [], "ok": None}
         threading.Thread(target=self._probe_host, daemon=True).start()
@@ -150,7 +243,6 @@ class Console:
         env = dict(os.environ)
         env["PYTHONPATH"] = (self.repo_root + os.pathsep
                              + env.get("PYTHONPATH", ""))
-        from . import _frozen
         argv = _frozen.cli_argv("run", "--spec", self.spec_path, "--",
                                 *rec["cmd"])
         try:
@@ -264,8 +356,15 @@ class VmConsoleSession:
 
     def __init__(self, sock_path: str) -> None:
         self.sock_path = sock_path
+        if not hasattr(socket, "AF_UNIX"):
+            raise VmError("the VM console needs unix sockets, which this "
+                          "computer's Python doesn't have")
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.sock.connect(sock_path)
+        try:
+            self.sock.connect(sock_path)
+        except OSError as exc:
+            self.sock.close()
+            raise VmError(f"can't open the VM console: {exc}") from exc
         self.buf = bytearray()
         self.base = 0  # bytes dropped from the front (buf overflow)
         self.closed = False
@@ -330,6 +429,13 @@ def _json_bytes(payload, status):
     return status, "application/json; charset=utf-8", body
 
 
+NO_TOKEN_PAGE = (
+    b"<!DOCTYPE html><html lang=\"en\"><meta charset=\"utf-8\">"
+    b"<title>Sandcastle</title><h1>This link is missing its key</h1>"
+    b"<p>Open the dashboard with the full link Sandcastle printed when it "
+    b"started. The key changes each time it starts.</p></html>")
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     console: Console = None  # set by serve()
     server_version = "SandCastleConsole/" + __version__
@@ -338,8 +444,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
     # -- plumbing -----------------------------------------------------------
 
     def log_message(self, fmt, *args):  # quieter default logging
+        # the query can hold the session token: keep it out of the log
+        line = re.sub(r"\?\S*", "", fmt % args)
         sys.stderr.write("[console] %s - %s\n"
-                         % (self.address_string(), fmt % args))
+                         % (self.address_string(), ascii(line)[1:-1]))
 
     def _host_ok(self) -> bool:
         host = (self.headers.get("Host") or "").split(":")[0].lower()
@@ -365,8 +473,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("X-Content-Type-Options", "nosniff")
+        for key, value in SECURITY_HEADERS:
+            self.send_header(key, value)
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(body)
@@ -380,7 +488,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             return None, "bad Content-Length"
+        if length < 0:
+            self.close_connection = True
+            return None, "bad Content-Length"
         if length > MAX_BODY_BYTES:
+            self.close_connection = True  # the body stays unread
             return None, "body too large"
         if length == 0:
             return {}, None  # bodyless POST (verify-cache, probes, ...)
@@ -398,25 +510,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return
         route = self.route()
         con = self.console
-
-        # Static assets (app.js, style.css) are public code that ships in
-        # the repo — no secrets. Browsers cannot attach the ?token= query to
-        # subresource requests, so gating them broke styling/JS entirely
-        # (unstyled page, dead console). The page itself and every API
-        # call remain token-gated (ADR-009); the Host check above still
-        # applies to everything, static included.
         static = route.lstrip("/")
         if static in STATIC_FILES and static != "index.html":
             self._serve_static(static)
             return
         if not self._token_ok():
-            self._deny()
+            if route in ("/", "/index.html"):
+                self._send(403, "text/html; charset=utf-8", NO_TOKEN_PAGE)
+            else:
+                self._deny()
             return
 
         if route in ("/", "/index.html"):
             self._serve_static("index.html")
             return
-
+        if route == "/api/session":
+            self._send_json({"role": "owner", "paired": True})
+            return
+        if route == "/api/live":
+            self._send_json(con.live())
+            return
         if route == "/api/overview":
             spec = con.spec()
             payload = {
@@ -460,6 +573,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         if not self._host_ok() or not self._token_ok():
+            self.close_connection = True  # the body stays unread
             self._deny()
             return
         route = self.route()
@@ -506,6 +620,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if route == "/api/verify-cache":
             problems = con.verify_cache()
             self._send_json({"ok": not problems, "problems": problems})
+            return
+        if route == "/api/lan":
+            try:
+                if data.get("on") is True:
+                    con.lan.start()
+                elif data.get("on") is False:
+                    con.lan.stop()
+                elif data.get("reset") is True:
+                    con.lan.book.reset()
+                else:
+                    self._send_json({"ok": False,
+                                     "error": "send on or reset"}, 400)
+                    return
+            except LanError as exc:
+                self._send_json({"ok": False, "error": str(exc),
+                                 "lan": con.lan.state()}, 409)
+                return
+            self._send_json({"ok": True, "lan": con.lan.state()})
             return
         if route == "/api/probes":
             con.rerun_probes()
@@ -585,13 +717,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             pass  # browser tab closed or navigated away
 
     def _serve_static(self, name):
-        path = os.path.join(WEB_ROOT, name)
-        if not os.path.isfile(path):
+        found = read_static(name)
+        if found:
+            self._send(200, *found)
+        else:
             self._send_json({"error": "not found"}, 404)
-            return
-        with open(path, "rb") as fh:
-            body = fh.read()
-        self._send(200, STATIC_FILES[name], body)
 
     def _send_json(self, payload, status=200):
         status, ctype, body = _json_bytes(payload, status)
@@ -600,28 +730,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = True
+    # On Windows SO_REUSEADDR lets another program take over the port.
+    allow_reuse_address = sys.platform != "win32"
+
+    def handle_error(self, request, client_address):
+        quiet_disconnect(super().handle_error, request, client_address)
 
 
-def serve(spec_path: str, port: int = DEFAULT_PORT):
+def serve(spec_path: str, port: int = DEFAULT_PORT, **console_options):
     """Create the server (loopback only) and return (server, port, token)."""
     Spec.load(spec_path)  # fail fast on a broken spec
     handler = type("BoundHandler", (Handler,), {})
-    handler.console = Console(spec_path)
+    handler.console = Console(spec_path, **console_options)
     server = _Server(("127.0.0.1", port), handler)
+    server.console = handler.console
     return server, server.server_address[1], handler.console.token
 
 
 def serve_forever(spec_path: str, port: int = DEFAULT_PORT,
-                  token_file: "str | None" = None) -> int:
-    server, actual_port, token = serve(spec_path, port)
+                  lan: bool = False, window: bool = False,
+                  token_file: "str | None" = None,
+                  **console_options) -> int:
+    try:
+        server, actual_port, token = serve(spec_path, port,
+                                           **console_options)
+    except OSError as exc:
+        sys.stderr.write(f"sandcastle: port {port} isn't available "
+                         f"({exc.strerror or exc}). Sandcastle may already "
+                         "be running; close it or pass --port.\n")
+        return 1
+    share = server.console.lan
     url = f"http://127.0.0.1:{actual_port}/?token={token}"
     sys.stdout.write(
         f"\nSandCastle Console v{__version__}\n"
         f"  spec:     {os.path.abspath(spec_path)}\n"
         f"  serving:  {url}\n"
-        f"  loopback only; the token above authorizes this session\n\n"
-        f"  Ctrl-C to stop\n")
+        f"            this computer only, full control\n")
+    if lan:
+        try:
+            share.start()
+            state = share.state()
+            sys.stdout.write(
+                f"  network:  {state['url']}  code {state['code']}\n"
+                f"            other devices, view only\n")
+        except LanError as exc:
+            sys.stdout.write(f"  network:  off. {exc}\n")
+    sys.stdout.write("\n  Ctrl-C to stop\n")
     sys.stdout.flush()
     if token_file:
         # scriptable/agent-friendly: the URL+token on disk (0600), because
@@ -629,11 +783,20 @@ def serve_forever(spec_path: str, port: int = DEFAULT_PORT,
         fd = os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as fh:
             fh.write(url + "\n")
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
     try:
-        server.serve_forever()
+        if window:
+            from . import desktop
+            if desktop.open_window(url):
+                return 0
+        while worker.is_alive():
+            worker.join(1)
     except KeyboardInterrupt:
         pass
     finally:
+        share.stop()
+        server.console.vm_console_close()
         server.shutdown()
         server.server_close()
     return 0

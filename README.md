@@ -74,7 +74,8 @@ so tampering is detectable.
 | `shell` | open an interactive shell inside the sandbox |
 | `vm start/status/stop` | manage the opt-in virtual machine (see below) |
 | `vm console` / `vm ssh` | log into the VM: serial console, or ssh via loopback |
-| `ui` | launch the local web dashboard (loopback only) |
+| `desktop` | open the dashboard in its own window, shared view-only on your network |
+| `ui` | serve the dashboard for your browser (`--lan` also shares it) |
 | `fetch` | download a dependency, with your approval recorded |
 | `verify-cache` | re-check the dependency cache against its manifest |
 | `report` | show blocked network attempts and what to do about them |
@@ -82,22 +83,44 @@ so tampering is detectable.
 Exit codes worth knowing: `0` clean run · `77` a dependency was not
 pre-approved · `78` strict mode saw a network attempt.
 
-## The web dashboard (`sandcastle ui`)
+## The dashboard
 
-The same jobs as the CLI, in your browser: probe status, editing
-the spec (validated before saving), running commands through the exact
-CLI code path, reading the report, managing the dependency gate, and
-managing the opt-in VM (ADR-013): a **VM** view with start/stop/status,
-the ssh command, and a live serial-console panel (SSE stream + input —
-log in at the guest prompt right from the browser). The dashboard is
-mobile-friendly: it works on phone viewports (320px+) with touch-sized
-controls, a sticky nav, and a console that survives reconnects.
-It is built with the same zero-dependency rule: Python's built-in HTTP
-server plus hand-written HTML, CSS, and JavaScript. It only accepts
-connections from your own machine (loopback), requires a session token
-printed at startup, and validates the Host header to block DNS-rebinding
-tricks. It is a tool for your own machine, not a service to expose to
-others.
+On Windows, double-click `Sandcastle.cmd`. Anywhere else:
+
+```bash
+python3 -m sandcastle.cli desktop
+```
+
+It opens in its own window (Edge or Chrome without the browser frame; a
+normal tab if neither is installed) and shows live processor, memory,
+graphics and disk load, plus your Hyper-V machines and WSL distributions
+on Windows. The other pages do what the CLI does: run a command, read the
+report, approve packages, edit the spec, and start, stop and log into the
+opt-in VM (ADR-013) through a live serial console. Running sandboxes still
+needs Linux; on Windows that page says so. If there is no
+`sandcastle.json` in the current folder, one is created in
+`~/.sandcastle`. `ui` serves the same dashboard without the window.
+
+It keeps the zero-dependency rule: Python's built-in HTTP server plus
+hand-written HTML, CSS, and JavaScript.
+
+### Watching from a phone or another computer
+
+`desktop` also shares a **view-only** page on your local network (use
+`--no-lan` to skip it; with `ui`, ask for it with `--lan`). Open
+**Sharing** and scan the code, or type the address and the eight-character
+code. A paired device sees load, machine names and state, and how runs
+ended. It never sees commands, output, folders, packages, or the spec.
+
+- The console that can change things still answers only to this computer.
+  The shared page is a separate server with no control routes in it.
+- It listens on one private address, refuses public ones, limits wrong
+  codes, and forgets every device when you stop sharing or close
+  Sandcastle.
+- It is plain HTTP, so someone else on the same network could read the
+  figures in transit. Share only on a network you trust.
+- Windows asks about its firewall the first time. Allow private networks
+  only.
 
 ## Writing a spec
 

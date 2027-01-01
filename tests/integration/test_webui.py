@@ -422,6 +422,16 @@ class ConsoleVmLiveTests(unittest.TestCase):
             self.assertIn("agent@127.0.0.1", info["ssh_command"])
             self.assertIn(str(self.ssh_port), info["ssh_command"])
 
+            # the overview draws it as a machine, for paired devices too
+            con = self.server.console
+            for payload in (con.live(), con.viewer_payload()):
+                self.assertEqual(payload["machines"][0]["name"],
+                                 "Sandcastle VM")
+                self.assertTrue(payload["machines"][0]["running"])
+            shared = json.dumps(con.viewer_payload())
+            for private in ("ssh", "sock", "disk.img", "agent@"):
+                self.assertNotIn(private, shared)
+
             # console: SSE stream + input echo through the stub hypervisor
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=15)
             conn.request("GET", "/api/vm/console/stream?token=" + self.token)

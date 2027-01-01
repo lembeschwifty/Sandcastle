@@ -15,7 +15,7 @@ import tempfile
 import os
 
 from ..spec import Spec
-from .. import gpu, notify
+from .. import gpu
 
 NS_FLAGS = (
     "--user", "--map-root-user",
@@ -112,6 +112,9 @@ class LinuxDriver:
         # actionable message when this host cannot install USER_NOTIF
         # filters (kernel < 5.0 or the host's own sandbox blocks
         # seccomp(2)). Never silently weaken the attribution promise.
+        # Imported here: notify needs Linux-only modules, and this package
+        # must load on Windows for the dashboard.
+        from .. import notify
         if spec.attribution_native and not notify.capable():
             raise DriverError(
                 "attribution.native requires seccomp user-notification, "
@@ -136,8 +139,7 @@ class LinuxDriver:
                 dict(m, host=host)
                 for m, host in zip(
                     spec.raw.get("filesystem", {}).get("mounts", []),
-                    [os.path.abspath(m.host) if os.path.isabs(m.host) else
-                     os.path.abspath(os.path.join(spec.base_dir, m.host))
+                    [os.path.abspath(os.path.join(spec.base_dir, m["host"]))
                      for m in spec.raw.get("filesystem", {}).get("mounts", [])],
                 )
             ]

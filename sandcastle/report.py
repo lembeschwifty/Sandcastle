@@ -17,15 +17,18 @@ def read_entries(report_dir: str) -> list:
     entries = []
     if not os.path.exists(path):
         return entries
-    with open(path, "r", encoding="utf-8") as fh:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
             line = line.strip()
             if not line:
                 continue
             try:
-                entries.append(json.loads(line))
-            except json.JSONDecodeError:
+                entry = json.loads(line)
+            except (ValueError, RecursionError):
                 continue
+            # the workload can write to this file: keep only real entries
+            if isinstance(entry, dict):
+                entries.append(entry)
     return entries
 
 
@@ -33,15 +36,15 @@ def aggregate(entries: list) -> dict:
     by_kind: dict = {}
     by_origin: dict = {}
     for entry in entries:
-        kind = entry.get("kind", "unknown")
+        kind = str(entry.get("kind", "unknown"))
         by_kind[kind] = by_kind.get(kind, 0) + 1
-        origin = entry.get("origin", "unknown")
+        origin = str(entry.get("origin", "unknown"))
         by_origin[origin] = by_origin.get(origin, 0) + 1
     return {
         "count": len(entries),
         "by_kind": by_kind,
         "by_origin": by_origin,
-        "targets": sorted({e.get("detail", "?") for e in entries}),
+        "targets": sorted({str(e.get("detail", "?")) for e in entries}),
     }
 
 

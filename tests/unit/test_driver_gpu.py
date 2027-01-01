@@ -5,6 +5,7 @@ against the real GPU-less host is covered in tests/integration (end to
 end, CLI included).
 """
 import os
+import tempfile
 import unittest
 import unittest.mock as mock
 
@@ -15,7 +16,7 @@ from sandcastle.spec import Spec, SpecError
 from tests.helpers import LINUX_ONLY, SPEC_TEMPLATE
 
 
-def make_spec(gpu_value=None, workdir="/tmp"):
+def make_spec(gpu_value=None, workdir=tempfile.gettempdir()):
     data = {"version": 1, "workdir": workdir}
     if gpu_value is not None:
         data["gpu"] = gpu_value
@@ -24,7 +25,7 @@ def make_spec(gpu_value=None, workdir="/tmp"):
 
 class SpecGpuValidationTests(unittest.TestCase):
     def setUp(self):
-        self.wd = "/tmp"
+        self.wd = tempfile.gettempdir()
 
     def test_gpu_defaults_to_off(self):
         self.assertEqual(make_spec().gpu_profiles, {})

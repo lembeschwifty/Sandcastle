@@ -15,12 +15,8 @@ from .spec import SPEC_FILENAME, Spec, SpecError
 from .vm import VmError
 
 
-def _cmd_init(args) -> int:
-    path = os.path.abspath(args.spec)
-    if os.path.exists(path) and not args.force:
-        print(f"{path} already exists (use --force to overwrite)")
-        return 1
-    spec = {
+def starter_spec() -> dict:
+    return {
         "version": 1,
         "workdir": ".",
         "network": {"mode": "off", "strict": False},
@@ -35,6 +31,14 @@ def _cmd_init(args) -> int:
         "env": {"pass": [], "set": {}},
         "offline": {"pip": True, "npm": False},
     }
+
+
+def _cmd_init(args) -> int:
+    path = os.path.abspath(args.spec)
+    if os.path.exists(path) and not args.force:
+        print(f"{path} already exists (use --force to overwrite)")
+        return 1
+    spec = starter_spec()
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(spec, fh, indent=2)
         fh.write("\n")
@@ -214,8 +218,31 @@ def _cmd_ui(args) -> int:
     from . import webui
     path = getattr(args, "spec", None) or os.path.join(os.getcwd(), SPEC_FILENAME)
     _load_spec(args)  # standard fail-fast if no spec exists
-    return webui.serve_forever(path, args.port,
-                               token_file=getattr(args, "token_file", None))
+    return webui.serve_forever(path, args.port, lan=args.lan,
+                               token_file=args.token_file,
+                               lan_port=args.lan_port,
+                               lan_address=args.lan_address)
+
+
+def _cmd_desktop(args) -> int:
+    from . import desktop, webui
+    path = args.spec
+    if path is None:
+        path = os.path.join(os.getcwd(), SPEC_FILENAME)
+        if not os.path.exists(path):
+            path = desktop.default_spec()
+    return webui.serve_forever(path, args.port, lan=not args.no_lan,
+                               window=True, lan_port=args.lan_port,
+                               lan_address=args.lan_address)
+
+
+def _add_lan_options(parser) -> None:
+    from .lan import DEFAULT_LAN_PORT
+    parser.add_argument("--lan-port", type=int, default=DEFAULT_LAN_PORT,
+                        help="port for other devices (default: %(default)s)")
+    parser.add_argument("--lan-address", default=None, metavar="ADDRESS",
+                        help="private address to share on "
+                             "(default: the active network's)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -313,7 +340,9 @@ def build_parser() -> argparse.ArgumentParser:
         description="Start the SandCastle Console: a zero-dependency web "
                     "dashboard for specs, runs, reports, probes and the "
                     "fetch gate. Binds to 127.0.0.1 only; a per-launch "
-                    "session token (printed on startup) authorizes it.")
+                    "session token (printed on startup) authorizes it. "
+                    "--lan adds a separate view-only page for paired "
+                    "devices on the local network.")
     p_ui.add_argument("--spec", default=None,
                       help="path to sandcastle.json "
                            "(default: ./sandcastle.json)")
@@ -323,6 +352,9 @@ def build_parser() -> argparse.ArgumentParser:
                       help="also write the console URL+token to this file "
                            "(mode 0600) — for scripts/agents, since a frozen "
                            "exe's stdout banner may stay buffered when piped")
+    p_ui.add_argument("--lan", action="store_true",
+                      help="also share a view-only page on the local network")
+    _add_lan_options(p_ui)
     p_ui.set_defaults(func=_cmd_ui)
 
     p_vm = sub.add_parser(
@@ -361,6 +393,21 @@ def build_parser() -> argparse.ArgumentParser:
     _add_vm_action("ssh", "print the ssh command for the VM's loopback forward, "
                           "or run a command over ssh", with_cmd=True)
     p_vm.set_defaults(func=_cmd_vm)
+
+    p_desk = sub.add_parser(
+        "desktop", help="open the dashboard in its own window",
+        description="Open the dashboard as a desktop window and share a "
+                    "view-only page with paired devices on the local "
+                    "network. Closing the window stops both.")
+    p_desk.add_argument("--spec", default=None,
+                        help="path to sandcastle.json (default: "
+                             "./sandcastle.json, else ~/.sandcastle)")
+    p_desk.add_argument("--port", type=int, default=8642,
+                        help="port on 127.0.0.1 (default: %(default)s)")
+    p_desk.add_argument("--no-lan", action="store_true",
+                        help="don't share on the local network")
+    _add_lan_options(p_desk)
+    p_desk.set_defaults(func=_cmd_desktop)
 
     return parser
 

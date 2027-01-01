@@ -152,8 +152,9 @@ python3 -m sandcastle.cli ui                    # http://127.0.0.1:8642/?token=�
 python3 -m sandcastle.cli ui --port 9000 --token-file /tmp/sc.token
 ```
 
-- **Loopback only.** The server binds `127.0.0.1` and never accepts
-  remote connections, and it validates the `Host` header to block
+- **Loopback only.** The console binds `127.0.0.1` and never accepts
+  remote connections (sharing with `--lan` is a separate, view-only
+  server; see **Sharing** below), and it validates the `Host` header to block
   DNS-rebinding tricks.
 - **Token.** A random session token is printed at startup and must be
   passed as `?token=…` in the URL. With `--token-file PATH`, the token
@@ -161,6 +162,10 @@ python3 -m sandcastle.cli ui --port 9000 --token-file /tmp/sc.token
   stdout (useful for the frozen executable, whose banner stays buffered
   when piped). Treat the token like a password: anyone with the URL can
   drive the console.
+- **No browser account.** `desktop` opens Edge or Chrome with its own
+  profile and keeps Edge from signing that profile in to your account.
+  If the browser signs in anyway, Sandcastle closes the window and uses a
+  normal tab instead.
 - **Mobile-friendly.** Works on phone viewports (320px+) with
   touch-sized controls, a sticky nav, and a console that survives
   reconnects.
@@ -173,12 +178,14 @@ It is a tool for your own machine, not a service to expose to others.
 
 | Nav button | What it does |
 |---|---|
-| **Dashboard** | Live host status: lockdown state (network mode, strict), probe results table with PASS/DEGRADED/WARN badges, GPU and VM cards, session run count, quick actions, recent runs, and a **Re-run probes** button. |
-| **Sandbox spec** | Form for `sandcastle.json`: workdir, network mode (`off`/`loopback`) and strict toggle, extra mounts, GPU (AMD/NVIDIA + profile), native attribution, rlimits. The spec is **validated before saving** (unknown keys are rejected), a JSON preview updates as you type, and a button jumps to the VM view. |
-| **Run** | Type a command (or tap an example chip) and press **Run**. Output streams into the page live; the exit code is shown when it finishes (`0` clean, `77` dependency not approved, `78` strict mode saw a network attempt). Runs go through the exact same CLI code path. |
-| **VM** | The opt-in VM (ADR-013): **Start VM** / **Stop VM** buttons, a status badge and details (pid, kvm on/off), the ready-to-copy **ssh command**, and a live **serial console** — Attach opens the SSE stream, the input box + Send (or Enter) types into the guest, Ctrl-C sends SIGINT, Detach closes the stream. |
-| **Reports** | The `report` output: count of blocked network attempts, badges by kind, a table by origin file, the targets that were attempted, and the scrutiny alternatives to evaluate. The raw record is `network-attempts.jsonl` in the workdir. |
-| **Fetch gate** | The dependency gate: pick `pip` or `npm`, list packages, enter your name in **approved-by**, and press **Fetch** (downloads on the host, hashed into the manifest). **Verify cache** re-hashes the cache against the manifest; the cache/manifest state is shown alongside. |
+| **Overview** | Live processor, memory, graphics and disk load, this computer's machines (the opt-in VM included), recent runs, and how many network attempts the last run made. |
+| **Run** | Type a command (or pick an example) and press **Run in sandbox**. Output streams in; the result says whether it finished, failed, or was stopped for a network attempt. Same code path as the CLI. |
+| **Virtual machine** | The opt-in VM (ADR-013): **Start** / **Stop**, its size and state, the ready-to-copy ssh command, and a live serial console. **Open console** attaches; the input box types into the guest; **Send Ctrl-C** interrupts. |
+| **Blocked attempts** | The `report` output: where attempts came from, their kind, what they tried to reach, and what to do instead. The raw record is `network-attempts.jsonl` in the workdir. |
+| **Packages** | The dependency gate: pick pip or npm, list packages, enter your name, and press **Approve and download**. **Check files** re-hashes the cache against its manifest. |
+| **Rules** | A form for `sandcastle.json`: folders, network, graphics, limits. Validated before saving; keys the form doesn't show, such as `vm`, are kept. |
+| **Sandbox checks** | The probe results for this computer, with **Check again**. |
+| **Sharing** | Turns the view-only network page on or off, shows its QR code and pairing code, and lists paired devices (ADR-016). |
 
 ## CLI reference
 
@@ -194,7 +201,8 @@ with the executable.
 | `fetch pip\|npm <pkg…> [--no-deps] --approved-by NAME` | Download dependencies on the host through the gate, approval recorded. |
 | `verify-cache` | Re-hash the dependency cache against its manifest. |
 | `report [--json]` | Summarize blocked network attempts and what to do about them. |
-| `ui [--port N] [--token-file PATH]` | Launch the web console (loopback only). |
+| `desktop [--port N] [--no-lan]` | Open the dashboard in its own window and share the view-only page. |
+| `ui [--port N] [--token-file PATH] [--lan]` | Launch the web console (loopback only); `--lan` adds the view-only page. |
 | `vm start\|stop\|status [--json]\|console\|ssh [-- cmd…]` | Manage and log into the opt-in VM. |
 
 **Exit codes**
@@ -302,7 +310,7 @@ python3 -m sandcastle.cli vm stop
 The guest image needs a login on the serial console (e.g.
 `console=ttyS0` with a getty on `ttyS0`) for `vm console`, and an ssh
 server plus your key for `vm ssh`. The same VM is controllable from the
-web console's **VM** view, including a browser-based serial console.
+web console's **Virtual machine** page, including a browser-based serial console.
 
 ### Drive everything from the browser
 

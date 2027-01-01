@@ -458,6 +458,31 @@ tests that run on Linux CI.
 
 **Status:** accepted (owner, Dec 2026 — "proceed" on the League top-5).
 
+## ADR-016: Network viewing is a second, view-only server
+
+**Context.** The owner asked for the dashboard to be visible from other
+devices on the local network. ADR-009 keeps the console on 127.0.0.1
+because it can run commands and rewrite the spec. The project's long-term
+goal is sandboxes that cannot be breached through the network, so the
+dashboard must not become the way in.
+
+**Decision.** The console stays loopback-only. `lan.py` adds a separate
+server whose handler contains no control routes, so read-only is a
+property of the code, not of a permission check. Its payload is an
+allowlist built by hand: load, machine names and state, run outcomes, and
+a count of blocked attempts. The opt-in VM (ADR-013) appears as one more
+machine name and state; its console stays on the loopback server. No commands, output, paths, packages or spec.
+It binds one private address (never 0.0.0.0), refuses public addresses and
+clients, checks Host and Origin, caps connections, and requires pairing
+with a random eight-character code (about 39 bits) under a guess limit.
+Code and pairings live in memory only.
+
+**Consequences.** Plain HTTP: the standard library cannot issue a
+certificate that phones would trust, so someone on the same network could
+read the figures or replay a viewer cookie. That exposes the view, never
+control. Remote control, if ever wanted, needs its own decision and an
+encrypted transport first.
+
 ## Known limitations (honest, by standing order)
 
 - Shared kernel: sandbox containment is not 0-day defense. The opt-in

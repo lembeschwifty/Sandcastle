@@ -1,691 +1,701 @@
-/* SandCastle Console — vanilla JS, zero dependencies.
-   Talks to the console API with the per-launch session token. */
+/* SandCastle Console: vanilla JS, zero dependencies.
+   One page, two roles. On this computer the per-launch token makes it the
+   owner's console. On another device it is a view-only page that pairs with
+   a code; that server has no control routes at all.
+
+   Everything shown is set as text, never as HTML: machine names, run output
+   and report origins can be chosen by the code being contained. */
 "use strict";
 
-/* ---- session token ---------------------------------------------------- */
-const token = new URLSearchParams(location.search).get("token")
-  || sessionStorage.getItem("sc-token") || "";
-sessionStorage.setItem("sc-token", token);
+/* ---- small tools ---------------------------------------------------------- */
+const token = new URLSearchParams(location.search).get("token") || "";
+const app = document.getElementById("app");
+let live = null;          // latest /api/live payload
+let current = "overview";
+let onLive = null;        // called with every fresh payload
 
-async function api(path, method, body) {
-  const opts = {
-    method: method || "GET",
-    headers: { "X-Sandcastle-Token": token },
-  };
-  if (body !== undefined) {
-    opts.headers["Content-Type"] = "application/json";
-    opts.body = JSON.stringify(body);
-  }
-  const res = await fetch(path, opts);
-  let data = null;
-  try { data = await res.json(); } catch (e) { /* non-JSON error page */ }
-  if (!res.ok && data === null) {
-    throw new Error("HTTP " + res.status);
-  }
-  return { status: res.status, data: data || {} };
+function h(tag, props, ...kids) {
+  const el = document.createElement(tag);
+  Object.entries(props || {}).forEach(([k, v]) => {
+    if (v === null || v === undefined || v === false) return;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k in el && typeof v !== "string") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  });
+  el.append(...kids.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return el;
 }
-
-/* ---- helpers ----------------------------------------------------------- */
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
+function s(tag, props, ...kids) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  Object.entries(props || {}).forEach(([k, v]) => el.setAttribute(k, v));
+  el.append(...kids);
+  return el;
 }
+async function api(path, body) {
+  const res = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    headers: Object.assign({}, token && { "X-Sandcastle-Token": token },
+      body !== undefined && { "Content-Type": "application/json" }),
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  data.httpStatus = res.status;
+  return data;
+}
+const note = (kind, ...text) => h("p", { class: "note " + kind, role: "status" }, ...text);
+const head = (title, lede) => h("header", {}, h("h1", {}, title), lede && h("p", { class: "lede" }, lede));
+const isNum = (n) => typeof n === "number";
+const pct = (n) => isNum(n) ? Math.round(n) + "%" : "No reading";
+function size(bytes) {
+  const gb = bytes / 2 ** 30;
+  return gb >= 1000 ? (gb / 1024).toFixed(1) + " TB" : (gb < 10 ? gb.toFixed(1) : Math.round(gb)) + " GB";
+}
+function span(sec) {
+  if (sec < 60) return Math.round(sec) + " s";
+  if (sec < 3600) return Math.floor(sec / 60) + " min";
+  if (sec < 86400) return Math.floor(sec / 3600) + " h";
+  const d = Math.floor(sec / 86400);
+  return d + (d === 1 ? " day" : " days");
+}
+const plural = (n, one, many) => n + " " + (n === 1 ? one : many || one + "s");
 
-/* minimal shlex: split a command line into argv (quotes honored) */
+/* split a command line into arguments; quotes are honored */
 function splitArgs(line) {
   const out = [];
   let cur = "", quote = null, has = false;
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    if (quote) {
-      if (c === quote) quote = null;
-      else cur += c;
-    } else if (c === '"' || c === "'") {
-      quote = c; has = true;
-    } else if (/\s/.test(c)) {
-      if (cur || has) { out.push(cur); cur = ""; has = false; }
-    } else cur += c;
+  for (const c of line) {
+    if (quote) { if (c === quote) quote = null; else cur += c; }
+    else if (c === '"' || c === "'") { quote = c; has = true; }
+    else if (/\s/.test(c)) { if (cur || has) { out.push(cur); cur = ""; has = false; } }
+    else cur += c;
   }
   if (cur || has) out.push(cur);
   return out;
 }
 
-function flash(el, cls, html) {
-  el.className = "panel-" + cls;
-  el.innerHTML = html;
+/* ---- the beach ------------------------------------------------------------- */
+function swell(cls, height, amp) {
+  // One wave is 200 px, so sliding by 200 px loops without a seam.
+  let d = "M0 " + amp;
+  for (let x = 0; x < 3200; x += 200) d += "q50 " + -amp + " 100 0t100 0";
+  return s("svg", { class: "swell " + cls, viewBox: "0 0 3200 " + height, preserveAspectRatio: "none", "aria-hidden": "true" },
+    s("path", { d: d + "V" + height + "H0Z" }));
 }
-
-/* ---- view switching ------------------------------------------------------ */
-const views = {};
-document.querySelectorAll("#nav button").forEach((btn) => {
-  views[btn.dataset.view] = document.getElementById(btn.dataset.view);
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#nav button").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    Object.values(views).forEach((v) => v.classList.add("hidden"));
-    views[btn.dataset.view].classList.remove("hidden");
-    const loaders = {
-      overview: loadOverview, spec: loadSpec,
-      reports: loadReports, run: null, fetch: null, vm: loadVm,
-    };
-    if (btn.dataset.view !== "vm") vmStopLive();
-    if (loaders[btn.dataset.view]) loaders[btn.dataset.view]();
+function cloud(cls) {
+  return s("svg", { class: "cloud " + cls, width: 130, height: 44, viewBox: "0 0 130 44" },
+    s("path", { d: "M14 44a14 14 0 0 1 4-27 24 24 0 0 1 44-6 18 18 0 0 1 29 8 13 13 0 0 1 24 25z" }));
+}
+function parasol() {
+  return s("svg", { class: "props", width: 150, height: 118, viewBox: "0 0 150 118" },
+    s("path", { class: "pole", d: "M78 18L92 104", "stroke-width": 4, "stroke-linecap": "round" }),
+    s("path", { fill: "#e4573d", d: "M8 62C8 28 40 6 76 8c30 1 54 18 60 38z" }),
+    s("path", { fill: "#fff6e2", d: "M30 58C34 32 52 12 76 8c-8 14-10 30-8 46zM95 51c0-16-6-32-19-43 22 4 38 20 43 40z" }),
+    s("path", { fill: "#1f8a99", d: "M18 100l54-7 14 12-58 9z" }), s("path", { fill: "#fff6e2", d: "M32 98l9-1 15 12-10 2z" }));
+}
+function pail() {
+  return s("svg", { class: "pail", viewBox: "0 0 132 84", "aria-hidden": "true" },
+    s("path", { fill: "none", stroke: "#8a3524", "stroke-width": 3, d: "M34 30a24 22 0 0 1 48 0" }),
+    s("path", { fill: "#e4573d", d: "M30 30h56l-7 52H37z" }), s("path", { fill: "#fff6e2", d: "M32 44h52l-1.5 10h-49z" }),
+    s("path", { stroke: "#8a6a3a", "stroke-width": 4, "stroke-linecap": "round", d: "M118 14L106 56" }),
+    s("path", { fill: "#1f8a99", d: "M99 53l14 4-4 22c-8 4-16 1-17-5z" }));
+}
+/* Sunrise and sunset are taken as 6 and 20; the page has no location. */
+function setTime() {
+  const now = new Date(), hour = now.getHours() + now.getMinutes() / 60;
+  const night = hour < 5.5 || hour >= 20.5;
+  document.documentElement.dataset.time = night ? "night" : hour < 8 ? "dawn" : hour < 17.5 ? "day" : "dusk";
+  const across = night ? ((hour + 24 - 20.5) % 24) / 9 : (hour - 5.5) / 15;
+  document.querySelectorAll(".orb").forEach((o) => {
+    o.style.left = 8 + 84 * across + "%";
+    o.style.top = 175 - 135 * Math.sin(Math.PI * across) + "px";
   });
-});
-
-/* ---- overview ------------------------------------------------------------ */
-function vendorProfile(spec, vendor) {
-  const v = spec && spec.gpu && spec.gpu[vendor];
-  if (v === true) return "compute";
-  if (v && typeof v === "object") return v.profile || "compute";
-  return null;
+}
+function beach() {
+  const stars = s("svg", { class: "stars" });
+  for (let i = 0; i < 40; i++) stars.append(s("circle", { cx: (i * 61.8) % 100 + "%", cy: (i * 37.3) % 100 + "%", r: i % 4 ? 0.8 : 1.4 }));
+  const scene = h("div", { class: "scene", "aria-hidden": "true" }, stars, h("div", { class: "orb" }), cloud("a"), cloud("b"),
+    h("div", { class: "sea" }, swell("far", 150, 7), swell("mid", 110, 8)),
+    h("div", { class: "beach-sand" }), h("div", { class: "wash" }, h("div", {}, swell("foam", 64, 12), swell("near", 64, 12))), parasol());
+  scene.querySelector(".mid").style.height = "110px";
+  scene.querySelector(".mid").style.bottom = "0";
+  return scene;
 }
 
-async function loadOverview() {
-  const view = views.overview;
-  view.innerHTML = '<p class="hint">Loading host status…</p>';
-  let r;
-  try { r = await api("/api/overview"); }
-  catch (e) { view.innerHTML = '<p class="panel-error">Console unreachable: ' + esc(e.message) + "</p>"; return; }
-  const d = r.data;
-  const probesState = d.probes || { status: "running", probes: [] };
-  const probes = probesState.probes || [];
-  const passes = probes.filter((p) => p.status === "PASS").length;
-  const degraded = probes.filter((p) => p.status === "DEGRADED").length;
-  const warns = probes.filter((p) => p.status === "WARN").length;
-  const strict = d.network && d.network.strict;
-  const gpuOn = ["amd", "nvidia"].filter((v) => vendorProfile(d.spec, v))
-    .map((v) => v.toUpperCase() + " · " + vendorProfile(d.spec, v));
-  const vm = d.vm || { enabled: false, running: false };
-  const vmNote = !vm.enabled ? "opt-in 'vm' spec section (ADR-013)"
-    : (vm.running
-      ? "pid " + vm.pid + " · kvm " + (vm.kvm ? "on" : "off") + " · ADR-013"
-      : "enabled, not running");
-
-  let probeRows = "";
-  if (probesState.status === "running") {
-    probeRows = '<p class="small">Probing host capabilities…</p>';
-  } else {
-    probeRows = '<div class="table-wrap"><table><thead><tr><th>Probe</th><th>Result</th></tr></thead><tbody>' +
-      probes.map((p) => {
-        const cls = p.status === "PASS" ? "pass"
-          : (p.status === "FAIL" ? "blocked" : "degraded");
-        return "<tr><td><div class='mono'>" + esc(p.name) + "</div>" +
-        "<div class='small'>" + esc(p.detail) + "</div></td>" +
-        "<td><span class='badge " + cls +
-        "'>" + esc(p.status) + "</span></td></tr>";
-      }).join("") +
-      "</tbody></table></div>";
+/* ---- overview ------------------------------------------------------------- */
+function tower(m, tallest, isNew) {
+  // Height is memory, against the largest machine. Windows are processors.
+  const cols = m.vcpus > 12 ? 4 : m.vcpus > 4 ? 3 : 2;
+  const w = cols * 18 + 18;
+  const lights = Math.min(m.vcpus || 0, 32);
+  const need = Math.ceil(lights / cols) * 16 + 34;
+  const tall = Math.max(need, 56, m.memory_mb ? 170 * m.memory_mb / tallest : 0);
+  const top = 26, H = top + tall, merlon = w / 5;
+  let d = "M1 " + H + "V" + top;
+  for (let i = 0; i < 5; i++) d += "H" + (1 + merlon * (i + 1) - (i === 4 ? 2 : 0)) + (i < 4 ? "V" + (i % 2 ? top : top + 8) : "");
+  d += "V" + H + "Z";
+  const svg = s("svg", { width: w, height: H, viewBox: "0 0 " + w + " " + H, "aria-hidden": "true" });
+  if (m.running) {
+    svg.append(s("path", { class: "pole", d: "M" + w / 2 + " " + (top + 8) + "V2" }),
+      s("path", { class: "flag", d: "M" + w / 2 + " 2l16 5-16 5z" }));
   }
-
-  const runs = d.runs || [];
-  const advisory = [degraded ? degraded + " degraded-OK" : null,
-                     warns ? warns + " warning(s)" : null]
-    .filter(Boolean).join(" · ") || "all green";
-  view.innerHTML =
-    "<h1>Host status</h1>" +
-    '<p class="hint">Live lockdown health, probe results and what the sandboxes have been stopping.</p>' +
-    '<div class="cards">' +
-      '<div class="card"><h2>Lockdown</h2><div class="big emerald">Active</div>' +
-        '<div class="note">network: ' + esc(d.network ? d.network.mode : "off") +
-        (strict ? " · strict (exit 78 on any attempt)" : " · strict off") + "</div></div>" +
-      '<div class="card"><h2>Host probes</h2><div class="big">' +
-        (probesState.status === "running" ? "…" : passes + "/" + probes.length + " pass") +
-        '</div><div class="note">' + advisory + "</div></div>" +
-      '<div class="card"><h2>GPU</h2><div class="big">' +
-        (gpuOn.length ? '<span class="emerald">' + esc(gpuOn.join(" + ")) + '</span>' : "off") +
-        '</div><div class="note">' + (gpuOn.length
-          ? "opt-in per spec; network lockdown intact (ADR-010/012)"
-          : "opt-in per spec (AMD/NVIDIA compute/graphics)") + "</div></div>" +
-      '<div class="card"><h2>Session runs</h2><div class="big">' + runs.length + "</div>" +
-        '<div class="note">this console session</div></div>' +
-      '<div class="card"><h2>Virtual machine</h2><div class="big ' +
-        (vm.running ? "emerald" : "") + '">' +
-        (!vm.enabled ? "off" : (vm.running ? "running" : "stopped")) + "</div>" +
-        '<div class="note">' + esc(vmNote) + "</div></div>" +
-    "</div>" +
-    '<div class="grid2" style="margin-top:12px">' +
-      '<div class="card"><h2>Probes (' + probes.length + ")</h2>" + probeRows + "</div>" +
-      '<div><div class="card"><h2>Quick actions</h2>' +
-        '<button class="action" data-goto="run">Run something in a sandbox <span>&rarr;</span></button>' +
-        '<button class="action" data-goto="vm">Open the virtual machine <span>&rarr;</span></button>' +
-        '<button class="action" data-goto="fetch">Fetch a dependency through the gate <span>&rarr;</span></button>' +
-        '<button class="action" data-goto="spec">Edit the sandbox spec <span>&rarr;</span></button>' +
-        '<button class="action" id="reprobes">Re-run probes <span>&#8635;</span></button>' +
-      "</div>" +
-      '<div class="card" style="margin-top:12px"><h2>Recent runs</h2>' +
-        (runs.length
-          ? '<ul class="oklist">' + runs.map((run) =>
-              "<li><span class='mono'>" + esc(run.cmd.join(" ")) + "</span>" +
-              "<span class='mono'>" + (run.status === "running" ? "running…" :
-                "<span class='" + (run.returncode === 0 ? "emerald" : "amber") + "'>exit " +
-                run.returncode + "</span>") + "</span></li>").join("") + "</ul>"
-          : '<p class="small">No runs yet this session.</p>') +
-      "</div></div>" +
-    "</div>";
-
-  view.querySelectorAll("[data-goto]").forEach((b) => b.addEventListener("click",
-    () => document.querySelector('#nav button[data-view="' + b.dataset.goto + '"]').click()));
-  const reprobes = view.querySelector("#reprobes");
-  if (reprobes) reprobes.addEventListener("click", async () => {
-    await api("/api/probes", "POST", {});
-    setTimeout(loadOverview, 400);
-  });
+  svg.append(s("path", { class: "body", d: d }), s("path", { class: "shade", d: "M" + w * .8 + " " + (top + 10) + "H" + (w - 1) + "V" + H + "H" + w * .8 + "Z" }));
+  for (let i = 0; i < lights; i++) {
+    svg.append(s("rect", { class: "win", rx: 1, width: 7, height: 9,
+      x: 14.5 + (i % cols) * 18, y: top + 20 + Math.floor(i / cols) * 16 }));
+  }
+  if (!lights) svg.append(s("path", { class: "win", d: "M" + (w / 2 - 8) + " " + H + "v-16a8 8 0 0 1 16 0v16z" }));
+  const facts = [m.memory_mb && size(m.memory_mb * 2 ** 20), m.running && isNum(m.cpu_percent) && m.cpu_percent + "% CPU"].filter(Boolean);
+  return h("li", { class: "tower" + (m.running ? "" : " off") + (isNew ? " new" : "") },
+    h("div", { class: "plate", title: m.name }, h("b", {}, m.name), m.kind + ", " + m.state.toLowerCase(),
+      facts.length ? h("div", {}, facts.join(", ")) : null), svg);
 }
 
-/* ---- spec ------------------------------------------------------------------ */
-async function loadSpec() {
-  const view = views.spec;
-  view.innerHTML = '<p class="hint">Loading spec…</p>';
-  const r = await api("/api/spec");
-  const spec = r.data.spec || {};
-  const net = spec.network || {};
-  const limits = spec.limits || {};
-  const mounts = ((spec.filesystem || {}).mounts || [])
-    .map((m) => m.host + " -> " + m.to + (m.mode === "rw" ? " rw" : "")).join("\n");
+/* The parasol shows only where it has clear sand. */
+function fitParasol(sky) {
+  const props = sky.querySelector(".props"), last = sky.querySelector(".tower:last-child") || sky.querySelector(".pail");
+  if (!last) return;
+  const room = sky.getBoundingClientRect().right - last.getBoundingClientRect().right;
+  props.style.visibility = room > 190 ? "visible" : "hidden";
+}
+const known = new Set();      // machines already drawn; new ones rise from the sand
+function drawShore(shore, d) {
+  const key = JSON.stringify([d.machines, d.machines_ready, d.machine_notes]);
+  if (shore.dataset.key === key) return;
+  shore.dataset.key = key;
+  if (!d.machines.length) {
+    shore.replaceChildren(h("div", { class: "beach" }, h("div", {},
+      h("h2", {}, d.machines_ready ? "No machines on this computer yet" : "Looking for machines…"),
+      d.machine_notes.map((n) => h("p", { class: "muted" }, n))), pail()));
+    return;
+  }
+  const tallest = Math.max(1, ...d.machines.map((m) => m.memory_mb || 0));
+  const scroll = shore.firstChild ? shore.firstChild.scrollLeft : 0;
+  shore.replaceChildren(h("ul", { class: "towers", "aria-label": "Machines", tabindex: "0" }, d.machines.map((m) => tower(m, tallest, !known.has(m.id)))));
+  d.machines.forEach((m) => known.add(m.id));
+  shore.firstChild.scrollLeft = scroll;
+}
 
-  view.innerHTML =
-    "<h1>Sandbox spec</h1>" +
-    '<p class="hint">The sandcastle.json contract, as a form. Save validates before writing; bad specs are rejected.</p>' +
-    '<div class="grid2">' +
-      '<div class="card">' +
-        '<div class="field"><label for="f-workdir">Workdir (mounted rw at /work)</label>' +
-        '<input id="f-workdir" class="mono" value="' + esc(spec.workdir || ".") + '"></div>' +
-        '<div class="field"><label for="f-mode">Network mode</label><select id="f-mode">' +
-          '<option value="off"' + (net.mode !== "loopback" ? " selected" : "") + '>off — fully air-gapped (default)</option>' +
-          '<option value="loopback"' + (net.mode === "loopback" ? " selected" : "") + '>loopback — 127.x only</option>' +
-        '</select><div class="small" id="mode-note"></div></div>' +
-        '<div class="field"><label><input type="checkbox" id="f-strict" style="margin-right:6px"' +
-        (net.strict ? " checked" : "") + '>Strict mode — any blocked attempt fails the run (exit 78)</label></div>' +
-        ["amd", "nvidia"].map((v) => {
-          const p = vendorProfile(spec, v) || "compute";
-          const computeDesc = v === "amd"
-            ? "compute — ROCm/HIP/OpenCL (/dev/kfd + render nodes)"
-            : "compute — CUDA/OpenCL (/dev/nvidiactl + nvidia[0-9]* + nvidia-uvm)";
-          const fullDesc = v === "amd" ? "/dev/dri/card*" : "/dev/nvidia-modeset";
-          return '<div class="field"><label><input type="checkbox" id="f-gpu-' + v + '" style="margin-right:6px"' +
-          (vendorProfile(spec, v) ? " checked" : "") + '>' +
-          (v === "amd" ? "AMD GPU passthrough — opt-in (ADR-010)" : "NVIDIA GPU passthrough — opt-in (ADR-012)") +
-          '</label><select id="f-gpu-' + v + '-profile" style="margin-top:6px">' +
-            '<option value="compute"' + (p !== "full" ? " selected" : "") + '>' + computeDesc + '</option>' +
-            '<option value="full"' + (p === "full" ? " selected" : "") +
-            '>full — adds graphics (' + fullDesc + ')</option>' +
-          '</select></div>';
-        }).join("") +
-        '<div class="small">Default off. GPU runs keep the network lockdown; the memory boundary is relaxed (GPU DMA). The probes command warns when a vendor has no GPU present.</div>' +
-        '<div class="field"><label><input type="checkbox" id="f-attr-native" style="margin-right:6px"' +
-        (spec && spec.attribution && spec.attribution.native ? " checked" : "") + '>Native-code attribution — opt-in (ADR-011)</label>' +
-        '<div class="small">Default off. Blocked socket() calls are attributed to the exact native executable (seccomp user-notify, deny-only) before being denied with EPERM. Requires kernel &ge; 5.0; the user-notif probe checks this host.</div></div>' +
-        (spec.vm
-          ? '<div class="field"><label>Virtual machine (vm section, ADR-013)</label>' +
-            '<div class="small">Present and preserved as-is when saving from this editor — edit it in sandcastle.json. ' +
-            'Manage it live on the <a href="#" id="goto-vm">VM</a> view.</div></div>'
-          : '<div class="small">No vm section. Add one to sandcastle.json to enable the opt-in VM boundary (ADR-013).</div>') +
-        '<div class="field"><label>Limits</label><div class="row">' +
-          [["processes", "processes"], ["open_files", "open files"], ["file_size_mb", "file MB"],
-           ["cpu_seconds", "CPU s"], ["core_mb", "core MB"]].map(([k, label]) =>
-            '<span style="flex:1;min-width:90px"><label class="small" for="lim-' + k + '">' + label + "</label>" +
-            '<input id="lim-' + k + '" type="number" value="' + esc(limits[k] !== undefined ? limits[k] : "") + '"></span>').join("") +
-        "</div></div>" +
-        '<div class="field"><label for="f-mounts">Extra mounts (host -&gt; target, one per line; rw for writable)</label>' +
-        '<textarea id="f-mounts" rows="3" placeholder="./data -> /data">' + esc(mounts) + "</textarea>" +
-        '<div class="small">Validated: ".." traversal and reserved targets (/old, /proc, /dev, /tmp, /work, …) are rejected.</div></div>' +
-        '<div class="row"><button class="primary" id="save-spec">Save spec</button><span id="spec-status" class="small"></span></div>' +
-        '<div id="spec-result"></div>' +
-      "</div>" +
-      '<div class="card"><h2>sandcastle.json (live preview)</h2><pre class="json" id="spec-preview"></pre></div>' +
-    "</div>";
-
-  const fields = {
-    workdir: view.querySelector("#f-workdir"), mode: view.querySelector("#f-mode"),
-    strict: view.querySelector("#f-strict"), mounts: view.querySelector("#f-mounts"),
-    gpuAmd: view.querySelector("#f-gpu-amd"), gpuAmdProfile: view.querySelector("#f-gpu-amd-profile"),
-    gpuNvidia: view.querySelector("#f-gpu-nvidia"), gpuNvidiaProfile: view.querySelector("#f-gpu-nvidia-profile"),
-    attrNative: view.querySelector("#f-attr-native"),
-    limits: {}, result: view.querySelector("#spec-result"),
-    preview: view.querySelector("#spec-preview"), note: view.querySelector("#mode-note"),
+const SLOTS = 150;
+function layer(name) {
+  const value = h("strong", {}, "…"), left = h("span"), right = h("span");
+  const tip = h("div", { class: "tip", hidden: true });
+  const svg = s("svg", { viewBox: "0 0 100 100", preserveAspectRatio: "none", "aria-hidden": "true" });
+  const plot = h("div", { class: "plot" }, svg, h("div", { class: "cap" }, left, right), tip);
+  let points = [], step = 2, hover = null;
+  function draw() {
+    const n = points.length, x = (i) => 100 * (SLOTS - n + i) / (SLOTS - 1);
+    svg.replaceChildren(s("path", { class: "base", d: "M0 100H100" }));
+    // gaps stay gaps: a missing reading is not a zero
+    let seg = [];
+    const flush = () => {
+      if (seg.length > 1) {
+        const line = seg.map((i) => x(i).toFixed(2) + " " + (100 - points[i]).toFixed(2)).join("L");
+        svg.append(s("path", { class: "area", d: "M" + x(seg[0]) + " 100L" + line + "L" + x(seg[seg.length - 1]) + " 100Z" }),
+          s("path", { class: "trace", d: "M" + line }));
+      }
+      seg = [];
+    };
+    points.forEach((v, i) => { if (isNum(v)) seg.push(i); else flush(); });
+    flush();
+    tip.hidden = hover === null;
+    if (hover === null) return;
+    const i = Math.round(hover * (SLOTS - 1)) - (SLOTS - n);
+    if (i < 0 || !isNum(points[i])) { tip.hidden = true; return; }
+    svg.append(s("path", { class: "hair", d: "M" + x(i) + " 0V100" }));
+    const ago = (n - 1 - i) * step;
+    tip.replaceChildren(h("b", {}, pct(points[i])), ago ? " " + (ago < 60 ? ago + " s" : (ago / 60).toFixed(1) + " min") + " ago" : " now");
+    tip.style.left = Math.min(88, Math.max(12, x(i))) + "%";
+  }
+  plot.addEventListener("pointermove", (e) => {
+    const r = plot.getBoundingClientRect();
+    hover = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); draw();
+  });
+  plot.addEventListener("pointerleave", () => { hover = null; draw(); });
+  return {
+    el: h("div", { class: "layer" }, h("div", { class: "fig" }, value, name), plot),
+    set(now, history, interval, a, b) {
+      value.textContent = isNum(now) ? pct(now) : "—";
+      left.textContent = a || ""; right.textContent = b || "";
+      points = history; step = interval; draw();
+    },
   };
-  ["processes", "open_files", "file_size_mb", "cpu_seconds", "core_mb"].forEach((k) => {
-    fields.limits[k] = view.querySelector("#lim-" + k);
-  });
-
-  function buildSpec() {
-    const lim = {};
-    Object.keys(fields.limits).forEach((k) => {
-      const v = parseInt(fields.limits[k].value, 10);
-      if (!Number.isNaN(v)) lim[k] = v;
-    });
-    const mounts = fields.mounts.value.split("\n").map((l) => l.trim())
-      .filter(Boolean).map((l) => {
-        const m = l.match(/^(.*?)\s*->\s*(\S+)(\s+rw)?$/);
-        if (!m) return null;
-        return { host: m[1], to: m[2], mode: m[3] ? "rw" : "ro" };
-      }).filter(Boolean);
-    const next = {
-      version: 1, workdir: fields.workdir.value || ".",
-      network: { mode: fields.mode.value, strict: fields.strict.checked },
-      filesystem: { mounts: mounts }, limits: lim,
-      env: (spec.env || { pass: [], set: {} }), offline: (spec.offline || { pip: true, npm: false }),
-    };
-    const gpu = {};
-    if (fields.gpuAmd.checked) {
-      gpu.amd = { profile: fields.gpuAmdProfile.value };
-    }
-    if (fields.gpuNvidia.checked) {
-      gpu.nvidia = { profile: fields.gpuNvidiaProfile.value };
-    }
-    if (Object.keys(gpu).length) {
-      next.gpu = gpu;
-    }
-    if (fields.attrNative.checked) {
-      next.attribution = { native: true };
-    }
-    // the vm section (ADR-013) has no form fields here; preserve it as-is
-    // so saving from this editor never silently drops it
-    if (spec.vm) next.vm = spec.vm;
-    return next;
-  }
-
-  function refresh() {
-    fields.preview.textContent = JSON.stringify(buildSpec(), null, 2);
-    fields.note.textContent = fields.mode.value === "off"
-      ? "No AF_INET sockets can be created at all; seccomp enforces it at the kernel."
-      : "AF_INET allowed inside the namespace, but only 127.x / ::1 / localhost; anything else is blocked and reported.";
-  }
-  Object.values(fields).concat(Object.values(fields.limits)).forEach((f) => {
-    if (f && f.addEventListener) f.addEventListener("input", refresh);
-    if (f && f.addEventListener) f.addEventListener("change", refresh);
-  });
-  refresh();
-
-  view.querySelector("#save-spec").addEventListener("click", async () => {
-    fields.result.textContent = "";
-    const r = await api("/api/spec", "POST", { spec: buildSpec() });
-    if (r.data.ok) {
-      flash(fields.result, "ok", "Saved and validated.");
-    } else {
-      flash(fields.result, "error", "<strong>Rejected:</strong> " + esc(r.data.error || "invalid spec"));
-    }
-  });
-  const gotoVm = view.querySelector("#goto-vm");
-  if (gotoVm) gotoVm.addEventListener("click", (e) => {
-    e.preventDefault();
-    document.querySelector('#nav button[data-view="vm"]').click();
-  });
+}
+function meterLayer(name) {
+  const value = h("strong", {}, "…"), fill = h("i"), left = h("span"), right = h("span");
+  return {
+    el: h("div", { class: "layer" }, h("div", { class: "fig" }, value, name),
+      h("div", { class: "plot" }, h("div", { class: "meter", "aria-hidden": "true" }, fill), h("div", { class: "cap" }, left, right))),
+    set(used, total) {
+      const p = total ? 100 * used / total : null;
+      value.textContent = p === null ? "—" : pct(p);
+      fill.style.width = (p || 0) + "%";
+      left.textContent = total ? size(used) + " used" : "No reading";
+      right.textContent = total ? size(total - used) + " free" : "";
+    },
+  };
 }
 
-/* ---- run --------------------------------------------------------------------- */
-const PRESETS = [
-  ["echo hello world", "clean run — the sandbox stays air-gapped"],
-  ["python3 --version", "quick environment check"],
-  ["python3 -c \"import socket; socket.create_connection(('93.184.216.34', 80), timeout=2)\"",
-   "a script that tries to reach the internet"],
-  ["pip install requests", "third-party code reaching for PyPI — caught and attributed"],
+function runResult(r) {
+  if (r.status === "running") return h("span", {}, "Running");
+  if (r.returncode === 0) return h("span", { class: "good" }, "Finished");
+  return h("span", { class: "bad" }, r.returncode === 78 ? "Network attempt" : "Failed (" + r.returncode + ")");
+}
+const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+function overview() {
+  const title = h("h1"), sub = h("p", { class: "lede" });
+  const sharing = h("div");
+  const shore = h("div"), sky = h("div", { class: "sky" }, beach(), shore);
+  const cpu = layer("Processor"), mem = layer("Memory"), gpu = layer("Graphics"), disk = meterLayer("Storage");
+  const blocked = h("div"), runs = h("div");
+  const body = h("tbody");
+  new ResizeObserver(() => fitParasol(sky)).observe(sky);
+  onLive = (d) => {
+    const host = d.host, hist = d.history;
+    title.textContent = host.name;
+    sub.textContent = [host.os, isNum(host.uptime_s) && "up " + span(host.uptime_s)].filter(Boolean).join(", ");
+    if (d.lan) {
+      sharing.replaceChildren(h("button", { class: "link", onclick: () => go("share") },
+        !d.lan.on ? "Not shared on the network" : d.lan.devices.length
+          ? "Shared with " + plural(d.lan.devices.length, "device") : "Shared, no devices paired yet"));
+    } else sharing.replaceChildren(h("span", { class: "muted" }, "View only"));
+    drawShore(shore, d);
+    fitParasol(sky);
+    setTime();
+    sky.style.setProperty("--tide", String((host.cpu_percent || 0) / 100));
+    cpu.set(host.cpu_percent, hist.cpu, hist.interval_s, host.cpu_name, host.cpu_count && plural(host.cpu_count, "thread"));
+    const m = host.memory, g = host.gpu;
+    mem.set(m && 100 * m.used / m.total, hist.memory, hist.interval_s, m ? size(m.used) + " used" : "No reading", m && size(m.total - m.used) + " free");
+    gpu.set(g && g.percent, hist.gpu, hist.interval_s, g && g.names.length ? g.names.join(", ") : "No graphics reading",
+      g && isNum(g.memory_used) ? size(g.memory_used) + " in use" : "");
+    disk.set(host.disk && host.disk.used, host.disk && host.disk.total);
+    blocked.replaceChildren(d.blocked === null
+      ? h("p", { class: "empty" }, "The last run's report can't be read.")
+      : h("p", { class: "figure" }, String(d.blocked)),
+    h("p", { class: "muted" }, "stopped in the last sandbox run"),
+    d.role === "owner" && d.blocked ? h("p", {}, h("button", { class: "link", onclick: () => go("blocked") }, "See what tried")) : "");
+    runs.replaceChildren(d.runs.length ? h("ul", { class: "rows" }, d.runs.slice(0, 6).map((r) =>
+      h("li", {}, r.cmd ? h("span", { class: "mono" }, r.cmd.join(" ")) : h("span", {}, "Run at " + clock(r.started)), runResult(r))))
+      : h("p", { class: "empty" }, "Nothing has run since Sandcastle started."));
+    body.replaceChildren(...[["Processor", hist.cpu], ["Memory", hist.memory], ["Graphics", hist.gpu]].map(([name, all]) => {
+      const v = all.filter(isNum);
+      const cell = (n) => h("td", { class: "n" }, v.length ? pct(n) : "—");
+      return h("tr", {}, h("th", { scope: "row" }, name), cell(v[v.length - 1]), cell(Math.min(...v)),
+        cell(v.reduce((a, b) => a + b, 0) / v.length), cell(Math.max(...v)));
+    }));
+  };
+  return h("div", { class: "page" },
+    h("div", { class: "top" }, h("header", {}, title, sub), sharing),
+    h("div", { class: "over" },
+      h("div", {},
+        h("section", { class: "section", "aria-label": "Machines and computer load" }, sky, h("div", {}, cpu.el, mem.el, gpu.el, disk.el)),
+        h("details", { class: "details" }, h("summary", {}, "Last five minutes as a table"),
+          h("table", { class: "table" }, h("thead", {}, h("tr", {}, h("th", {}, "Load"),
+            ["Now", "Lowest", "Average", "Highest"].map((t) => h("th", { class: "n", scope: "col" }, t)))), body))),
+      h("div", { class: "side" },
+        h("section", {}, h("h2", {}, "Network attempts"), blocked),
+        h("section", {}, h("h2", {}, "Recent runs"), runs))));
+}
+
+/* ---- run ------------------------------------------------------------------ */
+const EXAMPLES = [
+  ["Say hello", "echo hello world"],
+  ["Try to reach the internet", "python3 -c \"import socket; socket.create_connection(('93.184.216.34', 80), timeout=2)\""],
+  ["Install a package that wasn't approved", "pip install requests"],
 ];
+let watching = 0;
+function runPage() {
+  const input = h("input", { class: "mono", "aria-label": "Command", placeholder: "python3 build.py", spellcheck: "false", autocomplete: "off" });
+  const start = h("button", { class: "btn main", type: "submit" }, "Run in sandbox");
+  const out = h("pre", { class: "out", tabindex: "0", "aria-label": "Output" }, "Output appears here.");
+  const result = h("div");
+  const support = live && live.sandbox;
+  if (support && !support.ok) { start.disabled = true; input.disabled = true; }
+  async function submit(e) {
+    e.preventDefault();
+    const cmd = splitArgs(input.value);
+    if (!cmd.length) { result.replaceChildren(note("no", "Type a command first.")); return; }
+    const mine = ++watching;
+    result.replaceChildren(); out.textContent = "Starting…"; start.disabled = true;
+    try {
+      const r = await api("/api/run", { cmd: cmd });
+      if (!r.ok) { out.textContent = ""; result.replaceChildren(note("no", r.error || "The run didn't start.")); return; }
+      while (mine === watching && out.isConnected) {
+        const run = await api("/api/runs/" + r.run_id);
+        out.textContent = run.output || (run.status === "done" ? "The command printed nothing." : "Running…");
+        if (run.status === "done") {
+          const code = run.returncode;
+          result.replaceChildren(note(code === 0 ? "ok" : "no", code === 0 ? "Finished."
+            : code === 78 ? "Stopped: the command tried to reach the network, and the rules say that fails the run."
+              : "The command ended with exit code " + code + "."));
+          break;
+        }
+        await new Promise((ok) => setTimeout(ok, 600));
+      }
+    } catch (err) {
+      result.replaceChildren(note("no", "Sandcastle stopped answering. Check that it's still running."));
+    } finally { start.disabled = false; }
+  }
+  return h("div", { class: "page" },
+    head("Run a command", "It runs with no network, under the rules you set. Anything it tries to reach is stopped and recorded."),
+    support && !support.ok ? note("no", "Sandboxes only run on Linux for now, so this computer can't start one. The rest of the dashboard works.") : null,
+    h("form", { class: "bar", onsubmit: submit }, input, start),
+    support && support.ok ? h("div", { class: "bar" }, h("span", { class: "muted" }, "Examples:"),
+      EXAMPLES.map(([label, cmd]) => h("button", { class: "link", type: "button", onclick: () => { input.value = cmd; input.focus(); } }, label))) : null,
+    out, result);
+}
 
-let pollTimer = null;
+/* ---- virtual machine (ADR-013) --------------------------------------------- */
+let vmStream = null;
+function vmDetach() { if (vmStream) { vmStream.close(); vmStream = null; } }
+function vmPage() {
+  const state = h("p", { class: "figure" }), facts = h("p", { class: "muted" }), ssh = h("div"), result = h("div");
+  const start = h("button", { class: "btn main", onclick: () => act("/api/vm/start", "Starting. This can take a moment…") }, "Start");
+  const stop = h("button", { class: "btn", onclick: () => act("/api/vm/stop", "Stopping…") }, "Stop");
+  const out = h("pre", { class: "out", tabindex: "0", "aria-label": "Machine console" }, "Open the console to see the machine's login prompt.");
+  const input = h("input", { class: "mono", "aria-label": "Type into the machine", placeholder: "Type here; Enter sends", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+  const send = h("button", { class: "btn", type: "submit" }, "Send");
+  const open = h("button", { class: "btn main", onclick: () => vmStream ? detach() : attach() }, "Open console");
+  const ctrlC = h("button", { class: "btn", onclick: () => type("\x03") }, "Send Ctrl-C");
+  const controls = h("div", { class: "page" }), off = h("div");
+  let busy = false, vm = { enabled: false, running: false };
 
-function initRun() {
-  const view = views.run;
-  view.innerHTML =
-    "<h1>Run console</h1>" +
-    '<p class="hint">Launch a command inside the locked-down sandbox; the same CLI path as <code>sandcastle run</code>.</p>' +
-    '<div class="card">' +
-      '<div class="row"><input id="run-cmd" class="mono" style="flex:1;min-width:0" ' +
-      'placeholder="your command" value="echo hello world" aria-label="Command to run">' +
-      '<button class="primary" id="run-start">Run in sandbox</button></div>' +
-      '<div class="chips" id="run-presets">' +
-      PRESETS.map(([label], i) =>
-        '<button class="chip' + (i === 0 ? " active" : "") + '" data-cmd="' + esc(label) + '">' + esc(label) + "</button>").join("") +
-      "</div></div>" +
-    '<div class="card" style="margin-top:12px"><h2>Sandbox output</h2>' +
-      '<pre class="console" id="run-out">Sandbox idle. Pick a preset and press Run.</pre>' +
-      '<div class="row" id="run-result" style="margin-top:10px"></div></div>';
-
-  const cmdEl = view.querySelector("#run-cmd");
-  const out = view.querySelector("#run-out");
-  const result = view.querySelector("#run-result");
-
-  view.querySelectorAll(".chip").forEach((chip) => chip.addEventListener("click", () => {
-    view.querySelectorAll(".chip").forEach((c) => c.classList.remove("active"));
-    chip.classList.add("active");
-    cmdEl.value = chip.dataset.cmd;
-  }));
-  cmdEl.addEventListener("input", () =>
-    view.querySelectorAll(".chip").forEach((c) => c.classList.remove("active")));
-  // Enter runs the command (mobile keyboards send "Go"/"Unidentified" too —
-  // the Send/Run button is the fallback, this just makes Enter work)
-  cmdEl.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter") {
-      ev.preventDefault();
-      view.querySelector("#run-start").click();
-    }
-  });
-
-  view.querySelector("#run-start").addEventListener("click", async () => {
-    const cmd = splitArgs(cmdEl.value);
-    if (!cmd.length) { out.textContent = "Empty command."; return; }
-    clearInterval(pollTimer);
-    out.textContent = "mounting locked-down sandbox…\n";
-    result.innerHTML = "";
-    const start = await api("/api/run", "POST", { cmd: cmd });
-    if (!start.data.ok) {
-      out.textContent = "";
-      flash(result, "error", "<strong>Rejected:</strong> " + esc(start.data.error || "could not start run"));
+  function paint() {
+    controls.hidden = !vm.enabled; off.hidden = vm.enabled;
+    if (!vm.enabled) {
+      off.replaceChildren(h("p", { class: "lede" }, "No virtual machine is set up. Add a \"vm\" section with a disk image to sandcastle.json to turn it on; the README shows an example."),
+        vm.note && !vm.note.startsWith("no enabled") ? note("no", vm.note) : "");
       return;
     }
-    const id = start.data.run_id;
-    pollTimer = setInterval(async () => {
-      const r = await api("/api/runs/" + id);
-      out.innerHTML = esc(r.data.output || "");
-      out.scrollTop = out.scrollHeight;  // keep the newest output in view
-      if (r.data.status === "done") {
-        clearInterval(pollTimer);
-        const code = r.data.returncode;
-        result.innerHTML = "Run finished with " +
-          '<span class="exit' + (code === 0 ? "" : " warn") + '">exit ' + code + "</span>" +
-          (code === 78 ? '<span class="small amber">strict mode: the network attempt failed the run</span>' : "");
-      }
-    }, 700);
-  });
+    const c = vm.config;
+    state.textContent = vm.running ? "Running" : "Stopped";
+    facts.textContent = [plural(c.cpus, "processor"), size(c.memory_mb * 2 ** 20) + " memory", c.network === "user" ? "can reach the internet through this computer" : "no network",
+      vm.running && (vm.kvm ? "hardware speed" : "slow: no hardware acceleration"), vm.running && isNum(vm.uptime_s) && "up " + span(vm.uptime_s)].filter(Boolean).join(", ");
+    if (ssh.textContent !== (vm.ssh_command || "")) ssh.replaceChildren(vm.ssh_command ? h("pre", {}, vm.ssh_command) : "");
+    start.disabled = busy || vm.running; stop.disabled = busy || !vm.running;
+    open.disabled = !vm.running && !vmStream;
+    input.disabled = send.disabled = ctrlC.disabled = !vmStream;
+    open.textContent = vmStream ? "Close console" : "Open console";
+  }
+  async function act(path, wait) {
+    busy = true; paint(); result.replaceChildren(h("p", { class: "muted", role: "status" }, wait));
+    try {
+      const r = await api(path, {});
+      result.replaceChildren(!r.ok ? note("no", r.error || "That didn't work.") : r.refused ? note("no", r.note) : "");
+      const now = await api("/api/vm");
+      if (now.httpStatus === 200) vm = live.vm = now;
+      if (!vm.running && vmStream) detach();
+    } catch (e) { result.replaceChildren(note("no", "Sandcastle stopped answering. Check that it's still running.")); }
+    busy = false; paint();
+  }
+  async function type(text) {
+    try {
+      const r = await api("/api/vm/console/input", { text: text });
+      if (!r.ok) result.replaceChildren(note("no", r.error || "The machine didn't take that."));
+    } catch (e) { result.replaceChildren(note("no", "Sandcastle stopped answering. Check that it's still running.")); }
+  }
+  function print(text) {
+    const follow = out.scrollTop + out.clientHeight >= out.scrollHeight - 48;   // don't fight someone reading back
+    out.append(text);
+    if (follow) out.scrollTop = out.scrollHeight;
+  }
+  function attach() {
+    const stream = vmStream = new EventSource("/api/vm/console/stream?token=" + encodeURIComponent(token));
+    let dec;
+    // The server sends its whole buffer on every connect, so a reconnect starts clean.
+    stream.onopen = () => { out.textContent = ""; dec = new TextDecoder(); };
+    stream.onmessage = (e) => print(dec.decode(Uint8Array.from(atob(e.data), (c) => c.charCodeAt(0)), { stream: true }));
+    stream.addEventListener("closed", () => { print("\n[The console closed.]\n"); if (vmStream === stream) { vmDetach(); paint(); } });
+    stream.onerror = () => { if (stream.readyState === EventSource.CLOSED && vmStream === stream) { vmDetach(); print("\n[The console couldn't open.]\n"); paint(); } };
+    paint(); input.focus();
+  }
+  function detach() { vmDetach(); api("/api/vm/console/detach", {}).catch(() => {}); print("\n[Console closed.]\n"); paint(); }
+
+  controls.append(h("section", {}, state, facts), h("div", { class: "bar" }, start, stop), result,
+    h("section", {}, h("h2", {}, "Console"), h("div", { class: "page" }, h("div", { class: "bar" }, open, ctrlC), out,
+      h("form", { class: "bar", onsubmit: (e) => { e.preventDefault(); type(input.value + "\n"); input.value = ""; } }, input, send))), ssh);
+  onLive = (d) => { if (!busy) { vm = d.vm || vm; paint(); } };
+  return h("div", { class: "page" }, head("Virtual machine", "A separate computer with its own kernel, for code you trust least. Log in through the console, or with SSH from this computer."), off, controls);
 }
 
-/* ---- reports -------------------------------------------------------------------- */
-async function loadReports() {
-  const view = views.reports;
-  view.innerHTML = '<p class="hint">Loading report…</p>';
+/* ---- blocked attempts ----------------------------------------------------- */
+async function blockedPage() {
   const r = await api("/api/report");
-  const s = r.data.summary || { count: 0, by_kind: {}, by_origin: {}, targets: [] };
-  const advice = r.data.advice || [];
+  const sum = r.summary;
+  if (!sum) throw new Error(r.error || "The report can't be read.");
+  const table = (title, rows) => h("table", { class: "table" },
+    h("thead", {}, h("tr", {}, h("th", { scope: "col" }, title), h("th", { class: "n", scope: "col" }, "Attempts"))),
+    h("tbody", {}, rows.map(([k, n]) => h("tr", {}, h("td", { class: "mono" }, k), h("td", { class: "n" }, String(n))))));
+  const sorted = (o) => Object.entries(o).sort((a, b) => b[1] - a[1]);
+  return h("div", { class: "page" },
+    head("Blocked attempts", sum.count ? plural(sum.count, "network attempt") + " stopped during the last sandbox run."
+      : "Nothing tried to reach the network during the last sandbox run."),
+    sum.count ? h("div", { class: "split" },
+      h("div", { class: "page" }, table("Where it came from", sorted(sum.by_origin)), table("Kind", sorted(sum.by_kind)),
+        h("div", {}, h("h2", {}, "What it tried to reach"), h("ul", { class: "rows" }, sum.targets.slice(0, 20).map((t) => h("li", {}, h("span", { class: "mono" }, t), h("span")))))),
+      h("div", {}, h("h2", {}, "If the code needs this"),
+        h("ul", { class: "rows" }, [["Approve the package", "Download it on the Packages page before the run."],
+          ["Copy it in", "Put the file or module in the work folder."],
+          ["Fake it", "Run a local stand-in for the service inside the sandbox."]]
+          .map(([a, b]) => h("li", {}, h("div", {}, h("b", {}, a), h("div", { class: "muted" }, b)), h("span")))))) : null);
+}
 
-  if (!s.count) {
-    view.innerHTML = "<h1>Network attempt report</h1>" +
-      '<p class="hint">Every blocked attempt, where it came from, and what to do about it.</p>' +
-      '<div class="card" style="text-align:center;padding:40px">' +
-      '<div class="big emerald">&#10003;</div>' +
-      "<p>SandCastle report: no network attempts. The sandbox stayed air-gapped.</p>" +
-      '<button class="ghost" id="go-run" style="margin-top:6px">Run a demo command to see reports</button></div>';
-    view.querySelector("#go-run").addEventListener("click",
-      () => document.querySelector('#nav button[data-view="run"]').click());
-    return;
+/* ---- packages ------------------------------------------------------------- */
+function packagesPage() {
+  const tool = h("select", {}, h("option", { value: "pip" }, "Python (pip)"), h("option", { value: "npm" }, "Node (npm)"));
+  const names = h("input", { class: "mono", placeholder: "requests numpy", autocomplete: "off", spellcheck: "false" });
+  const who = h("input", { autocomplete: "name" });
+  const result = h("div"), checked = h("div");
+  const button = h("button", { class: "btn main", type: "submit" }, "Approve and download");
+  const field = (label, input, hint) => h("label", { class: "field" }, label, input, hint && h("small", {}, hint));
+  return h("div", { class: "page" },
+    head("Packages", "Sandboxes can't download anything. Packages you approve here are saved first, with a fingerprint of each file, and used offline."),
+    h("form", { class: "form", onsubmit: async (e) => {
+      e.preventDefault();
+      button.disabled = true; result.replaceChildren(h("p", { class: "muted" }, "Downloading…"));
+      try {
+        const r = await api("/api/fetch", { tool: tool.value, packages: names.value.split(/\s+/).filter(Boolean), approved_by: who.value });
+        result.replaceChildren(r.ok ? note("ok", "Downloaded " + plural(r.manifest.entries.length, "file") + ".")
+          : note("no", r.gate ? "Enter your name to approve the download." : r.error || "The download failed."));
+        if (r.ok) result.append(h("ul", { class: "rows" }, r.manifest.entries.map((f) =>
+          h("li", {}, h("span", { class: "mono" }, f.file), h("span", { class: "mono", title: f.sha256 }, String(f.sha256).slice(0, 12))))));
+      } catch (err) { result.replaceChildren(note("no", "Sandcastle stopped answering. Check that it's still running.")); }
+      button.disabled = false;
+    } }, field("Source", tool), field("Packages", names, "Separate names with spaces."),
+    field("Approved by", who, "Your name is recorded with the download."), h("div", {}, button), result),
+    h("section", {}, h("h2", {}, "Check saved packages"),
+      h("p", { class: "lede" }, "Compares every saved file with the fingerprint recorded when it was downloaded."),
+      h("p", { class: "bar" }, h("button", { class: "btn", onclick: async () => {
+        const r = await api("/api/verify-cache", {});
+        checked.replaceChildren(r.ok ? note("ok", "Every file matches.") : note("no", (r.problems || [r.error]).join("; ")));
+      } }, "Check files")), checked));
+}
+
+/* ---- rules ---------------------------------------------------------------- */
+const LIMITS = [["processes", "Processes"], ["open_files", "Open files"], ["memory_mb", "Memory (MB)"],
+  ["file_size_mb", "File size (MB)"], ["cpu_seconds", "CPU time (s)"], ["core_mb", "Core dump (MB)"]];
+async function rulesPage() {
+  const r = await api("/api/spec");
+  if (!r.spec) throw new Error(r.error || "The rules file can't be read.");
+  const spec = r.spec, net = spec.network || {}, limits = spec.limits || {}, gpu = spec.gpu || {};
+  const field = (label, input, hint) => h("label", { class: "field" }, label, input, hint && h("small", {}, hint));
+  const check = (label, on, hint) => {
+    const input = h("input", { type: "checkbox", checked: !!on });
+    return { input, el: h("label", { class: "check" }, input, h("span", {}, label), hint && h("small", {}, hint)) };
+  };
+  const pick = (value, options) => {
+    const el = h("select", {}, options.map(([v, t]) => h("option", { value: v }, t)));
+    el.value = value; return el;
+  };
+  const folder = h("input", { class: "mono", value: spec.workdir || "." });
+  const mode = pick(net.mode || "off", [["off", "No network at all"], ["loopback", "Only talk to itself (127.x)"]]);
+  const strict = check("Fail the run on any network attempt", net.strict);
+  const native = check("Name the program behind each attempt", (spec.attribution || {}).native, "Covers compiled programs as well as Python. Needs Linux 5.0 or newer.");
+  const mounts = h("textarea", { rows: "3", placeholder: "./data -> /data", spellcheck: "false" });
+  mounts.value = ((spec.filesystem || {}).mounts || []).map((m) => m.host + " -> " + m.to + (m.mode === "rw" ? " rw" : "")).join("\n");
+  const cards = ["amd", "nvidia"].map((v) => {
+    const c = check(v === "amd" ? "AMD graphics" : "NVIDIA graphics", gpu[v]);
+    const level = pick((gpu[v] && gpu[v].profile) || "compute", [["compute", "Computing only"], ["full", "Computing and display"]]);
+    level.setAttribute("aria-label", v.toUpperCase() + " access");
+    c.el.append(level);
+    const sync = () => { level.hidden = !c.input.checked; };
+    c.input.addEventListener("change", sync); sync();
+    return { v, c, level };
+  });
+  const lim = LIMITS.map(([k, label]) => [k, h("input", { type: "number", min: "0", value: isNum(limits[k]) ? String(limits[k]) : "" }), label]);
+  const preview = h("pre"), result = h("div");
+  function build() {
+    const next = JSON.parse(JSON.stringify(spec));   // keep keys this form doesn't show
+    next.workdir = folder.value || ".";
+    next.network = { mode: mode.value, strict: strict.input.checked };
+    next.filesystem = { mounts: mounts.value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+      const m = l.match(/^(.+?)\s*->\s*(\S+)(\s+rw)?$/);
+      if (!m) throw new Error("This folder line isn't in the form \"folder -> /target\": " + l);
+      return { host: m[1], to: m[2], mode: m[3] ? "rw" : "ro" };
+    }) };
+    next.limits = {};
+    lim.forEach(([k, el]) => { if (el.value !== "") next.limits[k] = Number(el.value); });
+    delete next.gpu; delete next.attribution;
+    cards.forEach(({ v, c, level }) => { if (c.input.checked) (next.gpu = next.gpu || {})[v] = { profile: level.value }; });
+    if (native.input.checked) next.attribution = { native: true };
+    return next;
   }
-
-  const kinds = Object.entries(s.by_kind).map(([k, n]) =>
-    '<span class="badge blocked">' + esc(k) + ": " + n + "</span>").join(" ");
-  const origins = Object.entries(s.by_origin).map(([o, n]) =>
-    "<tr><td class='mono'>" + esc(o) + "</td><td>" + n + "</td></tr>").join("");
-
-  view.innerHTML = "<h1>Network attempt report</h1>" +
-    '<p class="hint">Every blocked attempt, where it came from, and what to do about it.</p>' +
-    '<div class="grid2">' +
-      '<div class="card"><h2>' + s.count + " attempt" + (s.count === 1 ? "" : "s") + " blocked and reported</h2>" +
-      '<div class="row">' + kinds + "</div>" +
-      '<div class="small" style="margin-top:8px">targets: ' +
-      esc((s.targets || []).slice(0, 10).join(", ") || "—") + "</div>" +
-      '<div class="table-wrap"><table style="margin-top:12px"><thead><tr><th>Origin</th><th>Attempts</th></tr></thead><tbody>' +
-      origins + "</tbody></table></div></div>" +
-      '<div class="card"><h2>Scrutiny alternatives to evaluate</h2><div class="scratch"><ol>' +
-      advice.map((a) => "<li>" + esc(a) + "</li>").join("") +
-      "</ol></div><p class='small'>The full record lives in the workdir as network-attempts.jsonl — machine-readable for the League.</p></div>" +
-    "</div>";
+  const refresh = () => { try { preview.textContent = JSON.stringify(build(), null, 2); } catch (e) { preview.textContent = e.message; } };
+  const form = h("form", { class: "form", oninput: refresh, onsubmit: async (e) => {
+    e.preventDefault();
+    try {
+      const saved = await api("/api/spec", { spec: build() });
+      result.replaceChildren(saved.ok ? note("ok", "Saved. The next run uses these rules.") : note("no", saved.error || "The rules weren't saved."));
+    } catch (err) { result.replaceChildren(note("no", err.message)); }
+  } },
+  h("fieldset", {}, h("legend", {}, "Network"), field("Access", mode), strict.el, native.el),
+  h("fieldset", {}, h("legend", {}, "Folders"), field("Work folder", folder, "The one place a run can write to."),
+    field("Extra folders", mounts, "One per line. Read-only unless the line ends in rw.")),
+  h("fieldset", {}, h("legend", {}, "Graphics"), h("p", { class: "muted" }, "A run with graphics access can reach this computer's memory through the card. Turn it on for code you trust."), cards.map((c) => c.c.el)),
+  h("fieldset", {}, h("legend", {}, "Limits"), h("div", { class: "trio" }, lim.map(([, el, label]) => field(label, el)))),
+  h("div", {}, h("button", { class: "btn main", type: "submit" }, "Save rules")), result);
+  refresh();
+  return h("div", { class: "page" }, head("Rules", "What a sandbox may use. These apply to every run."),
+    h("div", { class: "split" }, form, h("div", {}, h("h2", {}, "sandcastle.json"), preview)));
 }
 
-/* ---- fetch gate --------------------------------------------------------------------- */
-function initFetch() {
-  const view = views.fetch;
-  view.innerHTML =
-    "<h1>Pre-Build Dependency Gate</h1>" +
-    '<p class="hint">Third-party downloads happen host-side, before the build, with your approval recorded — never from inside a sandbox.</p>' +
-    '<div class="grid2">' +
-      '<div class="card">' +
-        '<div class="field"><label for="fx-tool">Tool</label><select id="fx-tool">' +
-          '<option value="pip">pip</option><option value="npm">npm</option></select></div>' +
-        '<div class="field"><label for="fx-pkgs">Packages</label>' +
-        '<input id="fx-pkgs" class="mono" value="requests" placeholder="requests numpy"></div>' +
-        '<div class="field"><label for="fx-approver">Owner approval (required)</label>' +
-        '<input id="fx-approver" placeholder="--approved-by \u0027<your name>\u0027">' +
-        '<div class="small">Recorded in the scrutiny manifest; URL (security auditor) reviews it before build use.</div></div>' +
-        '<button class="primary" id="fx-go" style="width:100%">Fetch into offline cache</button>' +
-        '<div id="fx-result"></div>' +
-      "</div>" +
-      '<div class="card"><h2>Cache status</h2><div id="fx-cache"><p class="small">Nothing fetched this session yet.</p></div>' +
-      '<button class="ghost" id="fx-verify" style="margin-top:10px">Verify cache (hash check)</button>' +
-      '<div id="fx-verify-result"></div></div>' +
-    "</div>";
-
-  const result = view.querySelector("#fx-result");
-  const cacheEl = view.querySelector("#fx-cache");
-  const verifyResult = view.querySelector("#fx-verify-result");
-
-  view.querySelector("#fx-go").addEventListener("click", async () => {
-    const pkgs = view.querySelector("#fx-pkgs").value.split(/\s+/).filter(Boolean);
-    const r = await api("/api/fetch", "POST", {
-      tool: view.querySelector("#fx-tool").value,
-      packages: pkgs,
-      approved_by: view.querySelector("#fx-approver").value,
-    });
-    if (r.data.ok) {
-      const m = r.data.manifest || { entries: [] };
-      flash(result, "ok", "Fetched " + (m.entries || []).length +
-        " artifact(s) into the offline cache. URL review: pending.");
-      cacheEl.innerHTML = "<ul class='oklist'>" + (m.entries || []).map((e) =>
-        "<li><span class='mono'>" + esc(e.file) + "</span>" +
-        "<span class='mono'>sha256:" + esc((e.sha256 || "").slice(0, 12)) + "…</span></li>").join("") + "</ul>";
-    } else if (r.data.gate) {
-      flash(result, "error", "<span class='mono'>exit 77</span> — <strong>gate not satisfied.</strong><br>" +
-        esc(r.data.error || ""));
-    } else {
-      flash(result, "error", esc(r.data.error || "fetch failed"));
-    }
-  });
-
-  view.querySelector("#fx-verify").addEventListener("click", async () => {
-    const r = await api("/api/verify-cache", "POST", {});
-    if (r.data.ok) {
-      flash(verifyResult, "ok", "Cache intact: hashes match the fetch manifest.");
-    } else {
-      flash(verifyResult, "error", "<strong>Problems:</strong><br>" +
-        (r.data.problems || []).map((p) => esc(p)).join("<br>"));
-    }
-  });
+/* ---- health --------------------------------------------------------------- */
+async function healthPage() {
+  const r = await api("/api/overview");
+  const p = r.probes || { status: "unsupported", probes: [] };
+  const WORDS = { PASS: ["good", "Works"], WARN: ["muted", "Not available"], DEGRADED: ["muted", "Fallback"], FAIL: ["bad", "Fails"] };
+  const lede = p.status === "unsupported" ? "Sandboxes only run on Linux for now, so there is nothing to check on this computer."
+    : p.status === "running" ? "Checking what this computer supports…"
+      : p.ok ? "This computer can run sandboxes." : "This computer can't run sandboxes until the failures below are fixed.";
+  if (p.status === "running") setTimeout(() => { if (current === "health") go("health"); }, 1200);
+  return h("div", { class: "page" }, head("Sandbox checks", lede),
+    p.probes.length ? h("ul", { class: "rows" }, p.probes.map((x) => {
+      const [cls, word] = WORDS[x.status] || ["muted", x.status];
+      return h("li", {}, h("div", {}, h("b", {}, x.name), h("div", { class: "muted" }, x.detail)), h("span", { class: cls }, word));
+    })) : null,
+    p.status === "done" ? h("p", {}, h("button", { class: "btn", onclick: async () => { await api("/api/probes", {}); go("health"); } }, "Check again")) : null);
 }
 
-/* ---- vm view (ADR-013) ------------------------------------------------------------ */
-let vmPollTimer = null;
-let vmStream = null;
-
-function vmStopLive() {
-  if (vmPollTimer) { clearInterval(vmPollTimer); vmPollTimer = null; }
-  if (vmStream) { vmStream.close(); vmStream = null; }
+/* ---- sharing -------------------------------------------------------------- */
+function qrImage(text) {
+  const grid = qrMatrix(text);
+  if (!grid) return null;
+  const d = grid.map((row, y) => row.map((on, x) => on ? "M" + x + " " + y + "h1v1h-1z" : "").join("")).join("");
+  return h("div", { class: "qr", role: "img", "aria-label": "QR code that opens and pairs this dashboard" },
+    s("svg", { viewBox: "0 0 " + grid.length + " " + grid.length, "shape-rendering": "crispEdges" }, s("path", { d: d })));
 }
-
-function initVm() {
-  const view = views.vm;
-  view.innerHTML =
-    "<h1>Virtual machine</h1>" +
-    '<p class="hint">The opt-in VM boundary (ADR-013): a hypervisor-backed guest on this host, ' +
-    "logged into via the serial console below or via ssh. Same code path as <code>sandcastle vm</code>.</p>" +
-    '<div class="grid2">' +
-      '<div class="card"><h2>Status</h2>' +
-        '<div class="row"><span class="badge" id="vm-badge">…</span>' +
-        '<button class="primary" id="vm-start">Start VM</button>' +
-        '<button class="ghost" id="vm-stop">Stop VM</button></div>' +
-        '<div class="small" id="vm-detail" style="margin-top:8px">loading…</div>' +
-        '<div class="small" id="vm-ssh" style="margin-top:6px"></div>' +
-        '<div id="vm-action-result"></div>' +
-      "</div>" +
-      '<div class="card"><h2>Console</h2>' +
-        '<pre class="console" id="vm-out">Attach to see the guest serial console (its login prompt).</pre>' +
-        // form submit: works with Enter on every mobile keyboard (incl. IME "Go")
-        '<form id="vm-form" style="display:flex;gap:8px;margin-top:8px">' +
-          '<input id="vm-in" class="mono" style="flex:1;min-width:0" placeholder="type here, Enter sends" aria-label="Console input" autocomplete="off">' +
-          '<button class="ghost" id="vm-send" type="submit">Send</button>' +
-        "</form>" +
-        '<div class="row" style="margin-top:8px">' +
-          '<button class="ghost" id="vm-ctrlc" title="send SIGINT (0x03)">Ctrl-C</button>' +
-          '<button class="ghost" id="vm-attach">Attach</button>' +
-          '<button class="ghost" id="vm-detach">Detach</button>' +
-        "</div>" +
-        '<div class="small">Attach opens a live stream of the serial console; Detach closes it. ' +
-        "For ssh instead: <span class='mono' id='vm-ssh-cmd'></span></div>" +
-      "</div>" +
-    "</div>";
-
-  const out = view.querySelector("#vm-out");
-  const inEl = view.querySelector("#vm-in");
-  const badge = view.querySelector("#vm-badge");
-  const detail = view.querySelector("#vm-detail");
-  const sshLine = view.querySelector("#vm-ssh");
-  const sshCmd = view.querySelector("#vm-ssh-cmd");
-  const result = view.querySelector("#vm-action-result");
-  const startBtn = view.querySelector("#vm-start");
-  const stopBtn = view.querySelector("#vm-stop");
-
-  async function sendInput(text) {
-    const r = await api("/api/vm/console/input", "POST", { text: text });
-    if (!r.data.ok) flash(result, "error", esc(r.data.error || "input failed"));
+function sharePage() {
+  const area = h("div", { class: "page" }), error = h("div");
+  let drawn = "";
+  async function send(body) {
+    try {
+      const r = await api("/api/lan", body);
+      error.replaceChildren(r.ok ? "" : note("no", r.error || "That didn't work."));
+      if (r.lan) { live.lan = r.lan; draw(r.lan); }
+    } catch (e) { error.replaceChildren(note("no", "Sandcastle stopped answering. Check that it's still running.")); }
   }
-
-  view.querySelector("#vm-form").addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    if (inEl.value) { sendInput(inEl.value + "\n"); inEl.value = ""; }
-  });
-  // the virtual keyboard covers the output; bring the input into view on focus
-  inEl.addEventListener("focus", () => {
-    setTimeout(() => inEl.scrollIntoView({ block: "end" }), 250);
-  });
-  view.querySelector("#vm-ctrlc").addEventListener("click", () => sendInput("\x03"));
-
-  const dec = new TextDecoder("utf-8");  // multibyte-safe across SSE chunks
-  let pending = "";
-  view.querySelector("#vm-attach").addEventListener("click", () => {
-    if (vmStream) return;
-    out.textContent = "";
-    vmStream = new EventSource("/api/vm/console/stream?token=" + encodeURIComponent(token));
-    // the server resends the whole buffer from offset 0 on every (re)connect —
-    // clearing on open makes a mobile reconnect resync instead of duplicating
-    vmStream.onopen = () => { out.textContent = ""; };
-    vmStream.onmessage = (e) => {
-      const bytes = Uint8Array.from(atob(e.data), (c) => c.charCodeAt(0));
-      pending += dec.decode(bytes, { stream: true });
-      requestAnimationFrame(() => {
-        out.textContent += pending;
-        pending = "";
-        // autoscroll only while the user is near the bottom (don't fight scroll-up)
-        if (out.scrollTop + out.clientHeight >= out.scrollHeight - 48) {
-          out.scrollTop = out.scrollHeight;
-        }
-      });
-    };
-    vmStream.addEventListener("closed", () => {
-      out.textContent += "\n[console closed — the VM stopped or the session was detached]\n";
-    });
-    vmStream.onerror = () => { /* EventSource auto-reconnects; onopen resyncs */ };
-  });
-  view.querySelector("#vm-detach").addEventListener("click", async () => {
-    if (vmStream) { vmStream.close(); vmStream = null; }
-    await api("/api/vm/console/detach", "POST", {});
-    out.textContent += "\n[detached]\n";
-  });
-
-  startBtn.addEventListener("click", async () => {
-    startBtn.disabled = true;
-    flash(result, "warn", "Starting the VM (hypervisor boot can take a moment)…");
-    const r = await api("/api/vm/start", "POST", {});
-    if (r.data.ok) {
-      flash(result, "ok", "VM started.");
-    } else {
-      flash(result, "error", "<strong>Start failed:</strong> " + esc(r.data.error || "unknown error"));
+  function draw(lan) {
+    const key = JSON.stringify([lan.on, lan.url, lan.code, lan.devices.map((d) => [d.label, d.address, Math.floor(d.seen_s_ago / 15)])]);
+    if (key === drawn) return;
+    drawn = key;
+    if (!lan.on) {
+      area.replaceChildren(h("p", {}, h("button", { class: "btn main", onclick: () => send({ on: true }) }, "Share on this network")),
+        h("p", { class: "muted" }, "Windows may ask about its firewall the first time. Allow private networks only."));
+      return;
     }
-    startBtn.disabled = false;
-    updateVmStatus();
-  });
-  stopBtn.addEventListener("click", async () => {
-    stopBtn.disabled = true;
-    const r = await api("/api/vm/stop", "POST", {});
-    if (r.data.ok) {
-      flash(result, r.data.refused ? "error" : "ok", esc(r.data.note || "stopped"));
-    } else {
-      flash(result, "error", "<strong>Stop failed:</strong> " + esc(r.data.error || "unknown error"));
-    }
-    stopBtn.disabled = false;
-    if (vmStream) { vmStream.close(); vmStream = null; }
-    updateVmStatus();
-  });
-
-  view._updateVmStatus = updateVmStatus;
-  updateVmStatus();
+    area.replaceChildren(
+      h("div", { class: "share" }, qrImage(lan.url + "#code=" + lan.code),
+        h("div", { class: "page" }, h("p", {}, "Scan this with a phone, or open ", h("b", { class: "mono" }, lan.url), " and enter the code."),
+          h("p", { class: "code" }, lan.code.slice(0, 4) + "-" + lan.code.slice(4)))),
+      h("div", { class: "bar" }, h("button", { class: "btn", onclick: () => send({ on: false }) }, "Stop sharing"),
+        h("button", { class: "btn", onclick: () => send({ reset: true }) }, "Unpair all and change code")),
+      h("section", {}, h("h2", {}, "Paired devices"), lan.devices.length
+        ? h("ul", { class: "rows" }, lan.devices.map((d) => h("li", {}, h("span", {}, d.label + " at " + d.address),
+          h("span", { class: "muted" }, d.seen_s_ago < 15 ? "Watching now" : "Seen " + span(d.seen_s_ago) + " ago"))))
+        : h("p", { class: "empty" }, "No devices yet.")));
+  }
+  onLive = (d) => draw(d.lan);
+  return h("div", { class: "page" },
+    head("Share on your network", "Phones, tablets and other computers can watch the overview. They can't start, stop or change anything."),
+    area, error,
+    h("p", { class: "muted lede" }, "Shared pages show this computer's load, its machines, and how runs ended. Commands, output, folders and rules stay here. "
+      + "The connection isn't encrypted, so share only on a network you trust. Closing Sandcastle ends sharing and unpairs every device."));
 }
 
-async function updateVmStatus() {
-  const view = views.vm;
-  if (!view._updateVmStatus) return;
-  let d;
+/* ---- shell ---------------------------------------------------------------- */
+const PAGES = { overview: ["Overview", overview], run: ["Run", runPage], vm: ["Virtual machine", vmPage], blocked: ["Blocked attempts", blockedPage],
+  packages: ["Packages", packagesPage], rules: ["Rules", rulesPage], health: ["Sandbox checks", healthPage], share: ["Sharing", sharePage] };
+const main = h("main"), lost = h("div", { class: "lost", role: "alert", hidden: true }, "Lost contact with Sandcastle. Trying again…");
+const nav = h("nav", { class: "nav", "aria-label": "Pages" });
+let visit = 0;
+
+async function go(name) {
+  const mine = ++visit;
+  current = name; onLive = null; vmDetach();
+  nav.querySelectorAll("button").forEach((b) => {
+    if (b.dataset.page === name) { b.setAttribute("aria-current", "page"); b.scrollIntoView({ block: "nearest", inline: "nearest" }); }
+    else b.removeAttribute("aria-current");
+  });
+  let page;
+  try { page = await PAGES[name][1](); }
+  catch (e) { page = h("div", { class: "page" }, head(PAGES[name][0]), note("no", e.message || "This page didn't load.")); }
+  if (mine !== visit) return;
+  const show = () => { main.replaceChildren(lost, page); if (onLive && live) onLive(live); };
+  if (document.startViewTransition && !document.hidden && main.childElementCount) document.startViewTransition(show);
+  else show();
+}
+
+function badge() {
+  const b = nav.querySelector('[data-page="blocked"]');
+  if (!b) return;
+  const n = b.querySelector(".count");
+  if (n) n.remove();
+  if (live.blocked) b.append(h("span", { class: "count" }, String(live.blocked)));
+}
+async function poll() {
   try {
-    const r = await api("/api/vm");
-    d = r.data;
-  } catch (e) { return; }
-  const badge = view.querySelector("#vm-badge");
-  const detail = view.querySelector("#vm-detail");
-  const sshLine = view.querySelector("#vm-ssh");
-  const sshCmd = view.querySelector("#vm-ssh-cmd");
-  const startBtn = view.querySelector("#vm-start");
-  const stopBtn = view.querySelector("#vm-stop");
-  if (!d.enabled) {
-    badge.className = "badge";
-    badge.textContent = "off";
-    detail.textContent = d.note || "no vm section";
-    sshLine.textContent = "";
-    sshCmd.textContent = "";
-    startBtn.disabled = true;
-    stopBtn.disabled = true;
-    return;
-  }
-  if (d.running) {
-    badge.className = "badge pass";
-    badge.textContent = "running";
-    const cfg = d.config || {};
-    detail.textContent = "pid " + d.pid + " · " + (d.binary || "") +
-      " · kvm " + (d.kvm ? "on" : "off (TCG)") +
-      " · " + (cfg.cpus || "?") + " cpu(s), " + (cfg.memory_mb || "?") + " MiB" +
-      " · network " + (cfg.network || "none") +
-      (d.uptime_s != null ? " · up " + Math.round(d.uptime_s) + "s" : "");
-    startBtn.disabled = true;
-    stopBtn.disabled = false;
-  } else {
-    badge.className = "badge amber";
-    badge.textContent = "stopped";
-    detail.textContent = "enabled, not running";
-    startBtn.disabled = false;
-    stopBtn.disabled = true;
-  }
-  if (d.ssh_command) {
-    sshLine.innerHTML = "log in over ssh: <span class='mono'>" + esc(d.ssh_command) + "</span>";
-    sshCmd.textContent = d.ssh_command;
-  } else {
-    sshLine.textContent = "no ssh forward (needs vm.network \"user\" + vm.ssh_port) — use the console";
-    sshCmd.textContent = "";
-  }
+    const d = await api("/api/live");
+    if (d.httpStatus === 401) { pairPage("This device was unpaired. Enter the new code."); return; }
+    if (d.httpStatus !== 200) throw new Error("bad status");
+    live = d; lost.hidden = true; badge();
+    if (onLive) onLive(d);
+  } catch (e) { lost.hidden = false; }
+  setTimeout(poll, document.hidden ? 10000 : 2000);
+}
+async function start(role) {
+  if (role === "owner") {
+    Object.entries(PAGES).forEach(([key, [label]]) => nav.append(h("button", { "data-page": key, onclick: () => go(key) }, label)));
+    const version = h("p", { class: "version" });
+    app.replaceChildren(h("div", { class: "shell" }, h("div", { class: "rail" },
+      h("div", { class: "brand" }, h("img", { src: "/icon.svg", alt: "" }), "Sandcastle"), nav, version, swell("", 150, 14), swell("", 96, 10)), main));
+    api("/api/live").then((d) => { version.textContent = "Version " + d.version; }).catch(() => {});
+  } else app.replaceChildren(h("div", { class: "shell viewer" }, main));
+  await go("overview");
+  poll();
 }
 
-async function loadVm() {
-  updateVmStatus();
-  if (!vmPollTimer) {
-    vmPollTimer = setInterval(() => {
-      if (!views.vm.classList.contains("hidden")) updateVmStatus();
-    }, 2500);
+/* ---- pairing (other devices) ---------------------------------------------- */
+function pairPage(message) {
+  onLive = null;
+  const input = h("input", { "aria-label": "Pairing code", autocomplete: "off", autocapitalize: "characters", spellcheck: "false", maxlength: "9", placeholder: "XXXX-XXXX" });
+  const result = h("div");
+  const button = h("button", { class: "btn main", type: "submit" }, "Pair this device");
+  async function pair() {
+    button.disabled = true;
+    try {
+      const r = await api("/api/pair", { code: input.value });
+      if (r.ok) { start("viewer"); return; }
+      result.replaceChildren(note("no", r.reason === "wait" ? "Too many wrong codes. Wait a minute, then try again."
+        : "That code doesn't match. Check the Sharing page on the computer."));
+    } catch (e) { result.replaceChildren(note("no", "Can't reach the computer. Check that Sandcastle is still sharing.")); }
+    button.disabled = false;
   }
+  app.replaceChildren(h("div", { class: "pair" }, h("img", { src: "/icon.svg", alt: "" }), h("h1", {}, "Pair with Sandcastle"),
+    h("p", { class: "muted" }, message || "Enter the code from the Sharing page on the computer running Sandcastle."),
+    h("form", { onsubmit: (e) => { e.preventDefault(); pair(); } }, input, button), result));
+  const code = new URLSearchParams(location.hash.slice(1)).get("code");
+  if (code) {
+    history.replaceState(null, "", location.pathname);   // don't leave the code in history
+    input.value = code; pair();
+  } else input.focus();
 }
 
-/* ---- boot -------------------------------------------------------------------------- */
-document.getElementById("version-badge").textContent = "v" + (token ? "" : "");
-loadOverview().then(() => {
-  fetch("/api/overview").then((r) => r.json()).then((d) => {
-    document.getElementById("version-badge").textContent = "v" + (d.version || "0.1.0");
-    document.getElementById("foot-version").textContent = "v" + (d.version || "0.1.0");
-  }).catch(() => {});
-});
-initRun();
-initFetch();
-initVm();
+/* The owner's window rests in the background; a wall tablet keeps moving. */
+if (token) {
+  const rest = () => document.body.classList.toggle("resting", !document.hasFocus());
+  addEventListener("focus", rest); addEventListener("blur", rest);
+}
+
+(async function boot() {
+  setTime();
+  try {
+    const me = await api("/api/session");
+    if (me.role === "owner" || me.paired) start(me.role);
+    else if (me.role === "viewer") pairPage();
+    else throw new Error("no session");
+  } catch (e) {
+    app.replaceChildren(h("div", { class: "pair" }, h("h1", {}, "Can't open the dashboard"),
+      h("p", {}, "Open it with the full link Sandcastle printed when it started.")));
+  }
+})();
