@@ -37,7 +37,7 @@ import hmac
 from . import __version__, _frozen, depcache, report, vm as vm_mod
 from .drivers import DriverError, get_driver
 from .hostinfo import HostMonitor
-from .lan import DEFAULT_LAN_PORT, LanError, LanShare
+from .lan import DEFAULT_LAN_PORT, LanError, LanShare, quiet_disconnect
 from .spec import Spec, SpecError
 from .vm import VmError
 
@@ -732,6 +732,9 @@ class _Server(http.server.ThreadingHTTPServer):
     daemon_threads = True
     # On Windows SO_REUSEADDR lets another program take over the port.
     allow_reuse_address = sys.platform != "win32"
+
+    def handle_error(self, request, client_address):
+        quiet_disconnect(super().handle_error, request, client_address)
 
 
 def serve(spec_path: str, port: int = DEFAULT_PORT, **console_options):

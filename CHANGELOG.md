@@ -32,6 +32,7 @@ semantic versioning.
 - Any run whose spec lists extra folders (`filesystem.mounts`) crashed
   before starting; it now mounts them.
 - The session token is no longer written to the request log.
+- A browser that disconnects abruptly no longer prints a traceback.
 - A malformed line in `network-attempts.jsonl`, which the workload can
   write to, no longer breaks the report.
 

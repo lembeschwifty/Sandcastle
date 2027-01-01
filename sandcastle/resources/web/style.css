@@ -250,6 +250,7 @@ pre.out { min-height: 220px; max-height: 60vh; }
 /* A still beach for anyone who asked for less motion, and while this window
    is in the background, so the dashboard adds no load of its own. */
 .resting *, .resting *::before { animation-play-state: paused !important; }
+.resting .tower.new svg { animation-play-state: running !important; }   /* never leave a castle half-risen */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; transition: none !important; }
 }

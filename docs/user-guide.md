@@ -162,6 +162,10 @@ python3 -m sandcastle.cli ui --port 9000 --token-file /tmp/sc.token
   stdout (useful for the frozen executable, whose banner stays buffered
   when piped). Treat the token like a password: anyone with the URL can
   drive the console.
+- **No browser account.** `desktop` opens Edge or Chrome with its own
+  profile and keeps Edge from signing that profile in to your account.
+  If the browser signs in anyway, Sandcastle closes the window and uses a
+  normal tab instead.
 - **Mobile-friendly.** Works on phone viewports (320px+) with
   touch-sized controls, a sticky nav, and a console that survives
   reconnects.

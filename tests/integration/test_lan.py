@@ -55,6 +55,15 @@ class LanTests(unittest.TestCase):
         self.assertIn("SameSite=Strict", cookie)
         return {"Cookie": cookie.split(";")[0]}
 
+    def test_disconnects_are_quiet_but_real_errors_are_not(self):
+        for error, shown in ((ConnectionResetError, 0), (ValueError, 1)):
+            seen = []
+            try:
+                raise error
+            except error:
+                lan.quiet_disconnect(lambda *a: seen.append(a), None, None)
+            self.assertEqual(len(seen), shown)
+
     def test_off_by_default(self):
         self.assertFalse(lan.LanShare(dict).state()["on"])
 

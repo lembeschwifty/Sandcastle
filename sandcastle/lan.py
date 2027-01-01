@@ -245,6 +245,12 @@ class ViewerHandler(http.server.BaseHTTPRequestHandler):
                        429 if why == "wait" else 403)
 
 
+def quiet_disconnect(report, request, client_address) -> None:
+    """Skip the traceback when a browser just went away; keep real ones."""
+    if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+        report(request, client_address)
+
+
 class _ViewerServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
     # On Windows SO_REUSEADDR lets another program take over the port.
@@ -253,6 +259,9 @@ class _ViewerServer(http.server.ThreadingHTTPServer):
     def __init__(self, *args) -> None:
         self._slots = threading.BoundedSemaphore(MAX_CONNECTIONS)
         super().__init__(*args)
+
+    def handle_error(self, request, client_address):
+        quiet_disconnect(super().handle_error, request, client_address)
 
     def server_bind(self):
         # HTTPServer.server_bind also looks the address up in DNS, which can
